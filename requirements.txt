@@ -1,0 +1,23 @@
+# 核心引擎：只装 core，绝不装 [api] 附加组（会拖进自带 Web 服务，与自建 FastAPI 冲突）
+lightrag-hku==1.5.8
+
+# 模型客户端（默认必装：统一模型入口要用）
+openai>=2.0.0,<4.0.0
+
+# PG 存储可选件（四类存储全落 PG + pgvector）
+asyncpg>=0.31.0,<1.0.0
+pgvector>=0.4.2,<1.0.0
+
+# 文档解析可选件
+pypdf>=6.1.0
+python-docx>=0.8.11,<2.0.0
+openpyxl>=3.0.0,<4.0.0
+python-pptx>=0.6.21,<2.0.0
+
+# 自建服务本体
+fastapi>=0.115.0,<1.0.0
+uvicorn>=0.32.0,<1.0.0
+python-multipart>=0.0.12
+
+# 配置读取
+python-dotenv>=1.0.0,<2.0.0

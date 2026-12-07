@@ -1,0 +1,89 @@
+"""集中读取环境变量、启动时校验、快速失败。
+
+规则：
+- 所有配置只从这里读，禁止在业务模块里直接 os.environ。
+- 缺关键项立刻抛错退出，绝不带病启动。
+- 密钥只进 .env，不进代码、不进日志。
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+# 项目根目录 = src/app/ 的上两级（config.py 位于 src/app/config.py）
+BASE_DIR = Path(__file__).resolve().parents[2]
+
+# 本地 .env 存在才加载；CI/容器里直接用环境变量
+load_dotenv(BASE_DIR / ".env")
+
+# 必填项：缺任何一个直接报错退出
+REQUIRED_KEYS = (
+    "DATABASE_URL",
+    "OPENAI_API_KEY",
+)
+
+# 禁止出现的环境变量：绝不让请求/环境自带 workspace 选库，
+# workspace 只能由认证后的租户归属推导（Stage 4）
+FORBIDDEN_KEYS = ("POSTGRES_WORKSPACE",)
+
+
+class ConfigError(RuntimeError):
+    """配置缺失或非法——启动期快速失败。"""
+
+
+@dataclass(frozen=True)
+class Settings:
+    app_env: str
+    host: str
+    port: int
+
+    database_url: str
+
+    llm_binding: str
+    llm_model: str
+    openai_api_base: str
+    openai_api_key: str
+    embedding_model: str
+    embedding_dim: int
+
+    # 有默认值的可选项放 field
+    llm_timeout_seconds: int = field(default=120)
+
+
+def _get(key: str, default: str | None = None) -> str:
+    value = os.getenv(key, default)
+    if value is None:
+        raise ConfigError(f"缺少必需环境变量: {key}（对照 .env.example 补齐后重试）")
+    return value
+
+
+def load_settings() -> Settings:
+    # 禁用项检查：现在多报一行错，Stage 4 少查一晚数据串味
+    leaked = [k for k in FORBIDDEN_KEYS if k in os.environ]
+    if leaked:
+        raise ConfigError(f"禁止设置的环境变量: {', '.join(leaked)}（workspace 由服务端推导，不来自环境/请求）")
+
+    missing = [k for k in REQUIRED_KEYS if not os.getenv(k)]
+    if missing:
+        raise ConfigError(f"缺少必需环境变量: {', '.join(missing)}（对照 .env.example 补齐后重试）")
+
+    return Settings(
+        app_env=_get("APP_ENV", "dev"),
+        host=_get("HOST", "0.0.0.0"),
+        port=int(_get("PORT", "8000")),
+        database_url=_get("DATABASE_URL"),
+        llm_binding=_get("LLM_BINDING", "openai"),
+        llm_model=_get("LLM_MODEL", "gpt-4o-mini"),
+        openai_api_base=_get("OPENAI_API_BASE", "https://api.openai.com/v1"),
+        openai_api_key=_get("OPENAI_API_KEY"),
+        embedding_model=_get("EMBEDDING_MODEL", "text-embedding-3-small"),
+        embedding_dim=int(_get("EMBEDDING_DIM", "1536")),
+    )
+
+
+# 模块级单例：import 即校验，配置不对进程起不来
+settings = load_settings()

@@ -1,0 +1,24 @@
+# 只起基础设施：数据全部落 PG，容器重启不丢
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: kb-saas-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-kb}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+      POSTGRES_DB: ${POSTGRES_DB:-kb_saas}
+    ports:
+      # 宿主机 5432 被 zhihu-xueban-pg 容器和 ssh 隧道占用，改用 5433
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # 首次初始化时自动建 vector 扩展（仅 pgdata 卷为空时执行）
+      - ./docker/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-kb} -d ${POSTGRES_DB:-kb_saas}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:
