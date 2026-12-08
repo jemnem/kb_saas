@@ -1,0 +1,215 @@
+"""实例注册表——按 workspace 管理 LightRAG 实例的查/建/复用/释放。
+
+规则：
+- 实例是"运行句柄不是数据"：workspace 对应哪些文档在 PG 里，实例只是持有
+  连接与缓存的内存对象，淘汰实例不丢数据，重建实例即可恢复服务。
+- 引擎没有自动回收：空闲淘汰必须先 finalize_storages() 释放连接；
+  正在入库（busy）的实例绝不允许被淘汰。
+- 同一 workspace 并发 get 只允许创建一次：per-workspace 锁串行化
+  "检查-创建-登记"，避免双实例写同一存储命名空间。
+- 模型调用只注入一个函数（llm_func），不给用途单配——埋点收敛是任务 ⑤ 的生命线。
+
+环境桥接：
+- LightRAG 的 PG 存储读 POSTGRES_HOST/PORT/USER/PASSWORD/DATABASE（注意不是
+  compose 的 POSTGRES_DB），本模块把 DATABASE_URL 解析后写入，业务代码无感。
+- POSTGRES_WORKSPACE 一旦存在会把所有实例重映射到同一空间（串库事故），
+  config.py 已禁止，这里再挡一次（纵深防御）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, AsyncIterator, Awaitable, Callable
+from urllib.parse import urlsplit
+
+from lightrag import LightRAG
+from lightrag.utils import EmbeddingFunc, validate_workspace
+
+from app.config import BASE_DIR, settings
+from app.logging import get_logger
+
+logger = get_logger(__name__)
+
+DEFAULT_MAX_IDLE_SECONDS = 300  # 空闲 5 分钟淘汰
+DEFAULT_REAP_INTERVAL_SECONDS = 30
+
+
+def _apply_pg_env() -> None:
+    """把 settings.database_url 桥接成 LightRAG PG 存储认的环境变量。幂等。"""
+    if os.environ.get("POSTGRES_WORKSPACE"):
+        raise RuntimeError(
+            "检测到 POSTGRES_WORKSPACE 环境变量：它会把所有租户重映射到同一存储空间，"
+            "导致串库。workspace 只能由注册表按 kb 元数据传入。"
+        )
+    parts = urlsplit(settings.database_url)
+    bridge = {
+        "POSTGRES_HOST": parts.hostname or "localhost",
+        "POSTGRES_PORT": str(parts.port or 5432),
+        "POSTGRES_USER": parts.username or "postgres",
+        "POSTGRES_PASSWORD": parts.password or "",
+        "POSTGRES_DATABASE": parts.path.lstrip("/"),
+    }
+    for key, value in bridge.items():
+        if value is not None:
+            os.environ.setdefault(key, value)
+
+
+@dataclass
+class _Entry:
+    """一个 workspace 的运行句柄 + 生命周期状态。"""
+
+    rag: LightRAG
+    busy: int = 0  # >0 表示有入库等长操作进行中，禁止空闲淘汰
+    last_used: float = field(default_factory=time.monotonic)
+
+
+class RagRegistry:
+    """LightRAG 实例的容器。创建时机由启动处决定（Stage 3 lifespan）。"""
+
+    def __init__(
+        self,
+        llm_func: Callable[..., Awaitable[str]],
+        embedding_func: Callable[[list[str]], Awaitable[list[list[float]]]],
+        *,
+        working_dir: Path | None = None,
+        max_idle_seconds: int = DEFAULT_MAX_IDLE_SECONDS,
+        reap_interval_seconds: int = DEFAULT_REAP_INTERVAL_SECONDS,
+    ) -> None:
+        _apply_pg_env()
+        self._llm_func = llm_func
+        self._embedding_func = embedding_func
+        # working_dir 显式指定：默认 ./rag_storage 随启动目录漂移；
+        # PG 模式下它仍承载文件锁，路径不稳定 = 锁失效
+        self._working_dir = str(working_dir or BASE_DIR / "data" / "rag_storage")
+        self._max_idle_seconds = max_idle_seconds
+        self._reap_interval_seconds = reap_interval_seconds
+        self._entries: dict[str, _Entry] = {}
+        # per-workspace 创建锁：条目一旦创建永不删除。
+        # 若 release 时顺手删锁，等待该锁的并发 get 会拿到新锁对象，
+        # 与持旧锁的创建路径互不排斥，同一 workspace 可能创建出两个实例。
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._state_lock = asyncio.Lock()  # 只保护 _locks 字典本身
+        self._reaper: asyncio.Task[None] | None = None
+
+    # ---------- 查 / 建 / 复用 ----------
+
+    async def get(self, workspace: str) -> LightRAG:
+        """命中即续期返回；未命中懒创建（并发下只创建一次）。"""
+        validate_workspace(workspace)  # 复用引擎校验：防路径穿越，'$' 开头保留名
+        lock = await self._workspace_lock(workspace)
+        async with lock:
+            entry = self._entries.get(workspace)
+            if entry is not None:
+                entry.last_used = time.monotonic()
+                return entry.rag
+
+            rag = LightRAG(
+                workspace=workspace,
+                working_dir=self._working_dir,
+                kv_storage="PGKVStorage",
+                vector_storage="PGVectorStorage",
+                graph_storage="PGTableGraphStorage",  # PGGraphStorage 依赖未装的 AGE 扩展
+                doc_status_storage="PGDocStatusStorage",
+                llm_model_func=self._llm_func,
+                llm_model_name=settings.llm_model,
+                embedding_func=EmbeddingFunc(
+                    embedding_dim=settings.embedding_dim,
+                    func=self._embedding_func,
+                    # 向量表按模型名加后缀隔离：换嵌入模型时新旧向量不混表
+                    model_name=settings.embedding_model,
+                ),
+            )
+            await rag.initialize_storages()
+            self._entries[workspace] = _Entry(rag=rag)
+            logger.info("创建 LightRAG 实例", extra={"workspace": workspace})
+            return rag
+
+    @asynccontextmanager
+    async def busy(self, workspace: str) -> AsyncIterator[None]:
+        """标记长操作进行中：空闲淘汰跳过该实例，不影响正常读写。"""
+        entry = self._entries.get(workspace)
+        if entry is None:
+            raise RuntimeError(f"workspace {workspace!r} 的实例不存在（先 get 再 busy）")
+        entry.busy += 1
+        try:
+            yield
+        finally:
+            entry.busy -= 1
+
+    # ---------- 释放 ----------
+
+    async def release(self, workspace: str, *, force: bool = True) -> bool:
+        """显式释放：finalize_storages() 后移除登记。
+
+        force=False 供空闲淘汰使用：busy 中则跳过。
+        """
+        lock = await self._workspace_lock(workspace)
+        async with lock:
+            entry = self._entries.pop(workspace, None)
+            if entry is None:
+                return False
+            if entry.busy > 0 and not force:
+                # 空闲淘汰撞上入库进行中：放回登记，跳过本次
+                self._entries[workspace] = entry
+                return False
+            await entry.rag.finalize_storages()
+            logger.info(
+                "释放 LightRAG 实例",
+                extra={"workspace": workspace, "forced": force},
+            )
+            return True
+
+    async def close_all(self) -> None:
+        """进程退出（Stage 3 lifespan 关闭段）释放全部实例。"""
+        await self.stop_reaper()
+        workspaces = list(self._entries)
+        for ws in workspaces:
+            await self.release(ws, force=True)
+        logger.info("注册表已清空", extra={"count": len(workspaces)})
+
+    # ---------- 空闲淘汰 ----------
+
+    def start_reaper(self) -> None:
+        """启动后台淘汰任务。幂等。"""
+        if self._reaper is None or self._reaper.done():
+            self._reaper = asyncio.create_task(self._reap_loop())
+
+    async def stop_reaper(self) -> None:
+        if self._reaper is None:
+            return
+        self._reaper.cancel()
+        try:
+            await self._reaper
+        except asyncio.CancelledError:
+            pass
+        self._reaper = None
+
+    async def _reap_loop(self) -> None:
+        while True:
+            await asyncio.sleep(self._reap_interval_seconds)
+            try:
+                await self._reap_once()
+            except Exception:
+                logger.exception("空闲淘汰任务异常", extra={"continue": True})
+
+    async def _reap_once(self) -> None:
+        now = time.monotonic()
+        candidates = [
+            ws
+            for ws, entry in self._entries.items()
+            if entry.busy == 0 and now - entry.last_used > self._max_idle_seconds
+        ]
+        for ws in candidates:
+            # release 内部再加锁复查：快照后若恰好开始入库（busy>0）则跳过
+            await self.release(ws, force=False)
+
+    # ---------- 内部 ----------
+
+    async def _workspace_lock(self, workspace: str) -> asyncio.Lock:
+        async with self._state_lock:
+            return self._locks.setdefault(workspace, asyncio.Lock())

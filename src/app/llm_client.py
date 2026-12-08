@@ -1,0 +1,198 @@
+"""统一模型入口——全项目唯一真正发起模型调用的地方。
+
+规则：
+- LightRAG 的 llm_model_func / embedding_func 只允许注入本模块的
+  unified_llm / unified_embedding，不给任何用途单配函数。一旦哪个用途
+  绕开这里，埋点、并发闸门、超时、重试全部失效。
+- 埋点一次不漏：每次调用记录 traceId、耗时、token 用量、供应商缓存命中。
+- 并发闸门用信号量：超限请求排队而不是压垮上游；闸门等待不计入调用超时。
+- 超时与重试只针对瞬时故障（网络/限流/上游 5xx）；鉴权、参数类错误
+  立即失败，重试只会重复同样的错。
+- 上游细节不外泄：最终失败统一抛 ModelCallError（502），原始错误只进日志。
+
+token 计数说明：LightRAG 自带的 LLM 缓存在调用本函数之前就已生效
+（enable_llm_cache），缓存命中根本到不了这里；可观测的只有供应商侧缓存
+（usage.prompt_tokens_details.cached_tokens），照实记录。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+import uuid
+from typing import Any
+
+from openai import APIConnectionError, APITimeoutError, AsyncOpenAI, InternalServerError, RateLimitError
+
+from app.config import settings
+from app.errors import ModelCallError
+from app.logging import get_logger
+
+logger = get_logger(__name__)
+
+# 进程级并发闸门：所有模型调用共享一个信号量（跨实例、跨 workspace）
+_gate = asyncio.Semaphore(settings.llm_max_concurrency)
+
+_client: AsyncOpenAI | None = None
+
+# 供验证脚本/埋点消费的进程级计数器
+stats: dict[str, int] = {"calls": 0, "llm_tokens_in": 0, "llm_tokens_out": 0, "embedding_calls": 0}
+
+# 允许透传给供应商的生成参数；其余 kwargs（如 LightRAG 的
+# keyword_extraction）属于调用方语义，不发给 API
+_PROVIDER_KEYS = frozenset({"temperature", "max_tokens", "top_p"})
+
+# 值得重试的瞬时故障
+_TRANSIENT_ERRORS = (asyncio.TimeoutError, APITimeoutError, APIConnectionError, RateLimitError, InternalServerError)
+
+
+def get_client() -> AsyncOpenAI:
+    """惰性创建供应商客户端（单例）。测试可临时替换。"""
+    global _client
+    if _client is None:
+        _client = AsyncOpenAI(
+            base_url=settings.openai_api_base,
+            api_key=settings.openai_api_key,
+            # SDK 自带的重试归零：重试策略只归本模块管，
+            # 两层重试叠加会把最坏等待时间乘起来
+            max_retries=0,
+        )
+    return _client
+
+
+def _new_trace_id() -> str:
+    # traceId 与 requestId 解耦：一个请求（requestId）可能触发多次模型调用，
+    # 每次调用有自己的 traceId，日志里两者同现即可双向关联
+    return uuid.uuid4().hex[:12]
+
+
+def _is_transient(exc: Exception) -> bool:
+    return isinstance(exc, _TRANSIENT_ERRORS)
+
+
+async def unified_llm(
+    prompt: str,
+    *,
+    system_prompt: str | None = None,
+    history_messages: list[dict[str, Any]] | None = None,
+    timeout_seconds: int | None = None,
+    **kwargs: Any,
+) -> str:
+    """统一的 LLM 文本生成入口。返回助手回复文本。"""
+    trace_id = _new_trace_id()
+    messages: list[dict[str, Any]] = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    if history_messages:
+        messages.extend(history_messages)
+    messages.append({"role": "user", "content": prompt})
+
+    provider_kwargs = {k: v for k, v in kwargs.items() if k in _PROVIDER_KEYS}
+    timeout = timeout_seconds if timeout_seconds is not None else settings.llm_timeout_seconds
+
+    async with _gate:
+        started = time.monotonic()
+        for attempt in range(1, settings.llm_retry_attempts + 2):  # 1 次原始 + N 次重试
+            try:
+                resp = await asyncio.wait_for(
+                    get_client().chat.completions.create(
+                        model=settings.llm_model,
+                        messages=messages,
+                        **provider_kwargs,
+                    ),
+                    timeout=timeout,
+                )
+                break
+            except Exception as exc:
+                elapsed_ms = int((time.monotonic() - started) * 1000)
+                if not _is_transient(exc) or attempt > settings.llm_retry_attempts:
+                    logger.error(
+                        "模型调用最终失败",
+                        extra={
+                            "traceId": trace_id,
+                            "elapsed_ms": elapsed_ms,
+                            "attempt": attempt,
+                            "error_type": type(exc).__name__,
+                            "error_brief": str(exc)[:200],
+                        },
+                    )
+                    raise ModelCallError(
+                        "模型调用失败，请稍后重试",
+                        details={"traceId": trace_id},
+                    ) from exc
+                backoff = settings.llm_retry_backoff_seconds * (2 ** (attempt - 1))
+                logger.warning(
+                    "模型调用瞬时失败，准备重试",
+                    extra={
+                        "traceId": trace_id,
+                        "attempt": attempt,
+                        "backoff_seconds": backoff,
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                await asyncio.sleep(backoff)
+
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    usage = getattr(resp, "usage", None)
+    cached_tokens = getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", 0) or 0
+    answer = resp.choices[0].message.content or ""
+
+    stats["calls"] += 1
+    stats["llm_tokens_in"] += usage.prompt_tokens if usage else 0
+    stats["llm_tokens_out"] += usage.completion_tokens if usage else 0
+
+    # 文档要求的核心埋点：traceId / 耗时 / token，一条全齐
+    logger.info(
+        "模型调用完成",
+        extra={
+            "traceId": trace_id,
+            "model": settings.llm_model,
+            "elapsed_ms": elapsed_ms,
+            "prompt_tokens": usage.prompt_tokens if usage else None,
+            "completion_tokens": usage.completion_tokens if usage else None,
+            "cached_tokens": cached_tokens,  # 供应商侧缓存命中
+            "prompt_chars": len(prompt),  # 只记长度，原文不落盘
+        },
+    )
+    return answer
+
+
+async def unified_embedding(texts: list[str], *, timeout_seconds: int | None = None) -> list[list[float]]:
+    """统一的向量生成入口，与 unified_llm 共享闸门/超时/重试。"""
+    trace_id = _new_trace_id()
+    timeout = timeout_seconds if timeout_seconds is not None else settings.llm_timeout_seconds
+
+    async with _gate:
+        started = time.monotonic()
+        for attempt in range(1, settings.llm_retry_attempts + 2):
+            try:
+                resp = await asyncio.wait_for(
+                    get_client().embeddings.create(model=settings.embedding_model, input=texts),
+                    timeout=timeout,
+                )
+                break
+            except Exception as exc:
+                elapsed_ms = int((time.monotonic() - started) * 1000)
+                if not _is_transient(exc) or attempt > settings.llm_retry_attempts:
+                    logger.error(
+                        "向量调用最终失败",
+                        extra={"traceId": trace_id, "elapsed_ms": elapsed_ms, "error_type": type(exc).__name__},
+                    )
+                    raise ModelCallError("向量调用失败", details={"traceId": trace_id}) from exc
+                await asyncio.sleep(settings.llm_retry_backoff_seconds * (2 ** (attempt - 1)))
+
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    stats["embedding_calls"] += 1
+    logger.info(
+        "向量调用完成",
+        extra={
+            "traceId": trace_id,
+            "model": settings.embedding_model,
+            "elapsed_ms": elapsed_ms,
+            "batch_size": len(texts),
+        },
+    )
+    return [item.embedding for item in resp.data]
+
+
+__all__ = ["unified_llm", "unified_embedding", "get_client", "stats"]

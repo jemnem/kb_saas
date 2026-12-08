@@ -4,6 +4,7 @@
 
 # 运行产物
 logs/
+data/
 
 # Python
 __pycache__/

@@ -52,6 +52,10 @@ class Settings:
 
     # 有默认值的可选项放 field
     llm_timeout_seconds: int = field(default=120)
+    # 统一模型入口的并发闸门与重试（Stage 2 任务⑤）
+    llm_max_concurrency: int = field(default=8)
+    llm_retry_attempts: int = field(default=2)
+    llm_retry_backoff_seconds: float = field(default=1.0)
 
 
 def _get(key: str, default: str | None = None) -> str:
@@ -82,6 +86,9 @@ def load_settings() -> Settings:
         openai_api_key=_get("OPENAI_API_KEY"),
         embedding_model=_get("EMBEDDING_MODEL", "text-embedding-3-small"),
         embedding_dim=int(_get("EMBEDDING_DIM", "1536")),
+        llm_max_concurrency=int(_get("LLM_MAX_CONCURRENCY", "8")),
+        llm_retry_attempts=int(_get("LLM_RETRY_ATTEMPTS", "2")),
+        llm_retry_backoff_seconds=float(_get("LLM_RETRY_BACKOFF_SECONDS", "1.0")),
     )
 
 
