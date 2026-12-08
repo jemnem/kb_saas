@@ -14,6 +14,15 @@ from __future__ import annotations
 
 from typing import Any
 
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from app.logging import get_logger, get_request_id, redact
+
+logger = get_logger(__name__)
+
 
 class AppError(Exception):
     """所有业务异常的基类。
@@ -83,3 +92,76 @@ class ModelCallError(AppError):
 
     code = "MODEL_CALL_FAILED"
     status = 502
+
+
+# ---------- 全局异常处理器（Stage 3） ----------
+# 唯一响应结构：{"code", "message", "requestId", "details"}；堆栈只进日志。
+
+
+def _error_response(status: int, code: str, message: str, details: Any = None) -> JSONResponse:
+    content: dict[str, Any] = {
+        "code": code,
+        "message": message,
+        "requestId": get_request_id(),
+    }
+    if details:
+        content["details"] = details
+    return JSONResponse(status_code=status, content=content)
+
+
+def register_exception_handlers(application: FastAPI) -> None:
+    """create_app() 唯一调用点，四类异常全部收敛到统一结构。"""
+
+    @application.exception_handler(AppError)
+    async def handle_app_error(request: Request, exc: AppError) -> JSONResponse:
+        # 业务异常是"预期内错误"：warning 级别即可，details 过 redact 防手滑
+        logger.warning(
+            "业务异常",
+            extra={"code": exc.code, "status": exc.status, "details": redact(exc.details)},
+        )
+        payload = exc.to_dict()
+        payload["requestId"] = get_request_id()
+        return JSONResponse(status_code=exc.status, content=payload)
+
+    @application.exception_handler(RequestValidationError)
+    async def handle_validation_error(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        # 边界校验失败（422）：errors() 里的 input 是客户端原始数据，必须 redact
+        raw = exc.errors()
+        details = [
+            {"field": ".".join(str(loc) for loc in err.get("loc", [])), "msg": err.get("msg")}
+            for err in raw
+        ]
+        logger.warning(
+            "入参校验失败",
+            extra={"count": len(raw), "details": redact(details)},
+        )
+        return _error_response(
+            422,
+            "VALIDATION_ERROR",
+            f"请求参数校验失败：{details[0]['field']} {details[0]['msg']}" if details else "请求参数校验失败",
+            details=details,
+        )
+
+    @application.exception_handler(StarletteHTTPException)
+    async def handle_http_exception(
+        request: Request, exc: StarletteHTTPException
+    ) -> JSONResponse:
+        # 框架抛的路由级错误（404 路由不存在 / 405 方法不对等），套统一结构
+        code = "NOT_FOUND" if exc.status_code == 404 else f"HTTP_{exc.status_code}"
+        message = {
+            404: "资源不存在",
+            405: "HTTP 方法不允许",
+        }.get(exc.status_code) or str(exc.detail or "请求错误")
+        return _error_response(exc.status_code, code, str(message))
+
+    @application.exception_handler(Exception)
+    async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+        # 兜底 500：堆栈与内部细节只进日志，响应绝不回显
+        logger.exception("未处理异常", extra={"exc_type": type(exc).__name__})
+        return _error_response(
+            500,
+            "INTERNAL_ERROR",
+            "服务器内部错误，请稍后重试或联系管理员并附上 requestId",
+        )

@@ -105,8 +105,11 @@ def configure_logging(level: int = logging.INFO) -> None:
     root.setLevel(level)
     # uvicorn 等框架的 handler 会让日志格式开叉，收敛到根配置
     for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
-        logging.getLogger(name).handlers.clear()
-        logging.getLogger(name).propagate = True
+        logger_obj = logging.getLogger(name)
+        logger_obj.handlers.clear()
+        logger_obj.propagate = True
+    # uvicorn.access 与自研访问日志重复，静音（访问观测只看 app.access）
+    logging.getLogger("uvicorn.access").propagate = False
     root._kb_saas_configured = True  # type: ignore[attr-defined]
 
 

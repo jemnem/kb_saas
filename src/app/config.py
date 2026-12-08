@@ -50,6 +50,9 @@ class Settings:
     embedding_model: str
     embedding_dim: int
 
+    # CORS 显式来源（Stage 3）：生产必须列出真实前端域名，绝不用通配符
+    cors_origins: tuple[str, ...] = field(default=("http://localhost:5173",))
+
     # 有默认值的可选项放 field
     llm_timeout_seconds: int = field(default=120)
     # 统一模型入口的并发闸门与重试（Stage 2 任务⑤）
@@ -79,6 +82,12 @@ def load_settings() -> Settings:
         app_env=_get("APP_ENV", "dev"),
         host=_get("HOST", "0.0.0.0"),
         port=int(_get("PORT", "8000")),
+        # CORS_ORIGINS 逗号分隔：http://a.com,https://b.com；空白项丢弃
+        cors_origins=tuple(
+            origin.strip()
+            for origin in _get("CORS_ORIGINS", "http://localhost:5173").split(",")
+            if origin.strip()
+        ),
         database_url=_get("DATABASE_URL"),
         llm_binding=_get("LLM_BINDING", "openai"),
         llm_model=_get("LLM_MODEL", "gpt-4o-mini"),
