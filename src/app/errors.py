@@ -121,6 +121,8 @@ def register_exception_handlers(application: FastAPI) -> None:
         )
         payload = exc.to_dict()
         payload["requestId"] = get_request_id()
+        if not exc.details:  # 空 details 不出现在响应里，与其他处理器一致
+            payload.pop("details")
         return JSONResponse(status_code=exc.status, content=payload)
 
     @application.exception_handler(RequestValidationError)

@@ -1,0 +1,173 @@
+"""认证路由：注册（隐式租户）/ 登录 / 刷新 / 当前用户。
+
+规则：
+- 入参一律 Pydantic 边界校验（长度/格式），不信任客户端数据。
+- 登录失败不区分"用户不存在"和"密码错误"（统一 401 文案），并对不存在的
+  用户也做一次哈希校验（dummy hash），抹平响应时间差——防止枚举用户名。
+- 刷新令牌轮换：旧令牌标记 used_at 后发新对；已用令牌再次出现 = 重放嫌疑，
+  吊销该用户全部会话（OAuth2 最佳实践，宁可全下线不可放过盗用）。
+- MVP 阶段刷新令牌随响应体返回（curl/Postman 可测）；Stage 7 前端接入时
+  改为 HttpOnly Cookie 传递（文档"常见坑"：localStorage 会被 XSS 偷走）。
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import UTC, datetime
+
+from fastapi import APIRouter, Depends, status
+from pydantic import BaseModel, Field
+
+from app.auth.deps import CurrentUser, current_user
+from app.auth.jwt import (
+    create_access_token,
+    hash_refresh_token,
+    new_refresh_token,
+)
+from app.database import get_pool
+from app.errors import UnauthorizedError
+from app.logging import get_logger
+from app.repos import user_repo
+from app.security import password_hasher
+
+logger = get_logger(__name__)
+router = APIRouter(prefix="/auth", tags=["auth"])
+
+_USERNAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
+
+
+# ---------- 请求/响应模型（边界校验只在这里做） ----------
+
+
+class RegisterIn(BaseModel):
+    username: str = Field(min_length=3, max_length=32, pattern=r"^[a-zA-Z0-9_-]+$")
+    # 明文密码只在内存存在数百毫秒（够算一次哈希），永不落库/进日志
+    password: str = Field(min_length=8, max_length=64)
+
+
+class LoginIn(BaseModel):
+    username: str = Field(min_length=1, max_length=32)
+    password: str = Field(min_length=1, max_length=64)
+
+
+class RefreshIn(BaseModel):
+    refresh_token: str = Field(min_length=16, max_length=256)
+
+
+class UserOut(BaseModel):
+    id: str
+    username: str
+    role: str
+    tenant_id: str
+    tenant_name: str
+
+
+class TokenPairOut(BaseModel):
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"
+    user: UserOut
+
+
+class RefreshedOut(BaseModel):
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"
+
+
+# ---------- 接口 ----------
+
+
+@router.post("/register", response_model=TokenPairOut, status_code=status.HTTP_201_CREATED)
+async def register(body: RegisterIn) -> TokenPairOut:
+    """注册即建默认租户（隐式租户模式），注册者是 owner，直接返回令牌对。"""
+    pool = get_pool()
+    user = await user_repo.create_user_with_tenant(
+        pool,
+        username=body.username,
+        password_hash=password_hasher.hash(body.password),
+        tenant_name=f"{body.username}的默认空间",
+    )
+    return await _issue_tokens(pool, user)
+
+
+@router.post("/login", response_model=TokenPairOut)
+async def login(body: LoginIn) -> TokenPairOut:
+    pool = get_pool()
+    user = await user_repo.get_user_by_username(pool, body.username)
+    if user is None:
+        # 用户不存在也做一次哈希校验：响应耗时与"密码错"对齐，堵用户名枚举
+        password_hasher.verify(body.password, _DUMMY_HASH)
+        raise UnauthorizedError("用户名或密码错误")
+    if not password_hasher.verify(body.password, user["password_hash"]):
+        raise UnauthorizedError("用户名或密码错误")
+    return await _issue_tokens(pool, user)
+
+
+@router.post("/refresh", response_model=RefreshedOut)
+async def refresh(body: RefreshIn) -> RefreshedOut:
+    pool = get_pool()
+    row = await user_repo.get_refresh_token_row(pool, hash_refresh_token(body.refresh_token))
+    if row is None:
+        raise UnauthorizedError("刷新令牌无效")
+
+    now = datetime.now(UTC)
+    expired = row["expires_at"] <= now
+    # 已轮换的令牌再次出现 = 原始令牌可能被盗：全端下线，宁可错杀不可放过
+    if row["was_used"] and not row["was_revoked"] and not expired:
+        await user_repo.revoke_all_refresh_tokens(pool, str(row["user_id"]))
+        logger.warning(
+            "检测到刷新令牌重放，已吊销该用户全部会话",
+            extra={"user_id": str(row["user_id"])},
+        )
+        raise UnauthorizedError("刷新令牌已失效，请重新登录")
+    if row["was_used"] or row["was_revoked"] or expired:
+        raise UnauthorizedError("刷新令牌已失效，请重新登录")
+
+    # 轮换：旧令牌作废 → 签发新令牌对
+    await user_repo.mark_refresh_token_used(pool, str(row["id"]))
+    raw, token_hash, expires_at = new_refresh_token()
+    await user_repo.insert_refresh_token(
+        pool, user_id=str(row["user_id"]), token_hash=token_hash, expires_at=expires_at
+    )
+    return RefreshedOut(
+        access_token=create_access_token(str(row["user_id"])),
+        refresh_token=raw,
+    )
+
+
+@router.get("/me", response_model=UserOut)
+async def me(user: CurrentUser = Depends(current_user)) -> UserOut:
+    return UserOut(
+        id=user.id,
+        username=user.username,
+        role=user.role,
+        tenant_id=user.tenant_id,
+        tenant_name=user.tenant_name,
+    )
+
+
+# ---------- 内部 ----------
+
+# 登录路径的时序对齐用哑哈希（模块加载时算一次，argon2 的耗时集中在启动期）
+_DUMMY_HASH = password_hasher.hash("timing-equalization-dummy")
+
+
+async def _issue_tokens(pool, user) -> TokenPairOut:
+    """签发令牌对并登记刷新令牌。注册与登录共用；租户名经联查补全。"""
+    full = await user_repo.get_user_with_tenant(pool, str(user["id"]))
+    raw, token_hash, expires_at = new_refresh_token()
+    await user_repo.insert_refresh_token(
+        pool, user_id=str(user["id"]), token_hash=token_hash, expires_at=expires_at
+    )
+    return TokenPairOut(
+        access_token=create_access_token(str(user["id"])),
+        refresh_token=raw,
+        user=UserOut(
+            id=str(full["id"]),
+            username=full["username"],
+            role=full["role"],
+            tenant_id=str(full["tenant_id"]),
+            tenant_name=full["tenant_name"],
+        ),
+    )

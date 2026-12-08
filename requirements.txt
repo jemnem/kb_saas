@@ -21,3 +21,7 @@ python-multipart>=0.0.12
 
 # 配置读取
 python-dotenv>=1.0.0,<2.0.0
+
+# 认证（Stage 4）：密码哈希 argon2id + JWT 签发验签
+pwdlib[argon2]>=0.2.0,<1.0.0
+pyjwt>=2.10.0,<3.0.0

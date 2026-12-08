@@ -24,6 +24,7 @@ load_dotenv(BASE_DIR / ".env")
 REQUIRED_KEYS = (
     "DATABASE_URL",
     "OPENAI_API_KEY",
+    "JWT_SECRET",
 )
 
 # 禁止出现的环境变量：绝不让请求/环境自带 workspace 选库，
@@ -43,6 +44,9 @@ class Settings:
 
     database_url: str
 
+    # HS256 签名密钥：泄露 = 任何人可伪造任意用户，必填无默认
+    jwt_secret: str
+
     llm_binding: str
     llm_model: str
     openai_api_base: str
@@ -55,6 +59,9 @@ class Settings:
 
     # 有默认值的可选项放 field
     llm_timeout_seconds: int = field(default=120)
+    # 令牌时效（Stage 4）：访问令牌短时效，刷新令牌长时效
+    access_token_expire_minutes: int = field(default=30)
+    refresh_token_expire_days: int = field(default=14)
     # 统一模型入口的并发闸门与重试（Stage 2 任务⑤）
     llm_max_concurrency: int = field(default=8)
     llm_retry_attempts: int = field(default=2)
@@ -89,6 +96,9 @@ def load_settings() -> Settings:
             if origin.strip()
         ),
         database_url=_get("DATABASE_URL"),
+        jwt_secret=_get("JWT_SECRET"),
+        access_token_expire_minutes=int(_get("ACCESS_TOKEN_EXPIRE_MINUTES", "30")),
+        refresh_token_expire_days=int(_get("REFRESH_TOKEN_EXPIRE_DAYS", "14")),
         llm_binding=_get("LLM_BINDING", "openai"),
         llm_model=_get("LLM_MODEL", "gpt-4o-mini"),
         openai_api_base=_get("OPENAI_API_BASE", "https://api.openai.com/v1"),

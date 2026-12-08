@@ -72,3 +72,47 @@
 
 ### 📖 学习重点
 能讲清"三层隔离"（数据靠 `workspace`、身份靠租户归属、会话靠按用户分开历史），并知道任一层漏了都表现为"看到别人的数据"，排查按这三层顺序走。
+
+## 实现记录（2026-12-08，已全部实现并验收通过）
+
+### 任务扩展：加了 POST /auth/register
+
+文档只列 login/refresh/me，实际补了注册接口：① 没有它验收得手动插库；② 产品决策的"隐式租户"（注册即建默认租户，注册者=owner）需要一个落地口。注册与登录共用 `_issue_tokens` 签发令牌对。
+
+### 令牌体系（jwt.py 的核心决策）
+
+| 决策 | 为什么 |
+|---|---|
+| 访问令牌 = HS256 JWT，30 分钟，载荷只放 `sub` | 角色/归属/欠费是**实时事实**，放 JWT 30 分钟内是旧值；deps 每请求回库读用户，权限永不陈旧（降权/删号/停机立即生效） |
+| 验签算法白名单钉死 `algorithms=["HS256"]` | 防 alg=none、RS256/HS256 混淆两类经典攻击（冒烟已复现验证） |
+| 刷新令牌 = opaque 随机串，服务端存 SHA-256，14 天 | "作废旧令牌防重放"必须服务端存储；反正要查库，JWT 的免查库优势无意义 |
+| 刷新令牌哈希用 SHA-256 而非 argon2 | 慢哈希保护低熵输入（密码）；256 位随机熵不可暴力猜解，argon2 只会拖慢自己的校验接口 |
+| 密码哈希 argon2id（pwdlib `PasswordHash.recommended()`） | OWASP 推荐，内存难解抗 GPU；哈希串自带参数，将来调参旧哈希仍可校验 |
+
+### 依赖链（auth/deps.py = 死链①②的代码化）
+
+- `current_user`：只认 `Authorization: Bearer`（令牌进 URL 会落日志/历史）→ 验签 → **每请求回库**联查用户+租户状态 → suspended/closed 在此挡掉（403）。
+- `tenant_workspace`：workspace **只从 kb 行读出**，依赖签名里根本没有 workspace 参数——"塞别人 workspace"攻击在结构上不成立，不是校验拒绝而是无入口。kb 属他人租户 → 403 + WARNING（攻击信号）；不存在 → 404。
+- `require_role` 依赖工厂：等级制 owner>admin>member>viewer，`require_role("admin")` 即"admin 及以上"。
+- 401 vs 403：没登录/令牌烂/过期/用户已删=401（去登录）；已登录但越权/租户停机=403（展示无权限）。
+
+### 路由层（routers/auth.py）的安全细节
+
+- **用户名枚举双防御**：错密码与不存在用户同一文案 + 不存在时也对哑哈希跑一次 argon2 校验（`_DUMMY_HASH`）抹平响应时间——否则 argon2 的 ~100ms 时间差本身就是用户名探测通道（timing attack）。
+- **重放检测**：已轮换令牌再次出现 = 原始令牌可能被盗 → 吊销该用户全部会话 + WARNING（OAuth2 rotation 最佳实践，实测新令牌被连带吊销）。文档只要求"第二次失败"，实现做到了文档之上的正确形态。
+- 刷新令牌 MVP 随响应体返回（curl 可测），Stage 7 前端接入时改 HttpOnly Cookie。
+
+### 验收结果（真实 uvicorn + curl，全部通过）
+
+注册 A/B 两隐式租户 → /auth/me 200 → 无令牌/垃圾令牌 401 → 错密码与不存在用户同文案 → 刷新轮换 200 → 重放旧令牌 401 且新令牌连带吊销 → /ready 200。跨租户 workspace 防线在步骤 4 冒烟验证（A 访问 B 租户 kb → 403 不泄露 workspace）。
+
+### 实际踩过的坑
+
+- **dataclass 字段序**：带默认值的字段必须排在无默认值之后，令牌时效字段插错位置报 `non-default argument follows default argument`。
+- **`INSERT ... RETURNING` 无表别名上下文**：复用 SELECT 的 `u.id` 列清单报 `missing FROM-clause entry`，两处上下文要写两版列名。
+- **边界函数防呆**：`create_access_token` 收到 asyncpg 的 UUID 对象炸 JSON 序列化——docstring 写了"必须是字符串"没用，入口强制 `str()`。
+- **测试桩事件循环**：FastAPI `TestClient` 在独立循环跑 app，与外部建的 asyncpg 池跨循环冲突（`attached to a different loop`）；同循环验证用 `httpx.AsyncClient + ASGITransport`。
+- **测试脚本必须幂等**：造数后失败不清理 → 孤儿数据导致下轮重名冲突重跑三次；try/finally 自清理 + 开头先清残留。
+- **测试造数要显式设角色**：注册仓储硬编码 owner（隐式租户的正确行为），测 RBAC 时要手动 UPDATE 降级，否则 member 场景测不出。
+- **401 响应的空 details**：Stage 2 `to_dict()` 无条件带 `details:{}`，与 Stage 3 其他处理器不一致；已统一为"非空才带"。
+- **冒烟发现仓储设计反证**：`get_valid_refresh_token` 把"过期/已用/已吊销"放 WHERE 不放 if——查出再判有竞争窗口，已轮换令牌在窗口内可能被放行。

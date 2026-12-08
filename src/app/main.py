@@ -28,6 +28,7 @@ from app.llm_client import unified_embedding, unified_llm
 from app.logging import configure_logging, get_logger
 from app.middleware import register_middleware
 from app.rag_registry import RagRegistry
+from app.routers.auth import router as auth_router
 from app.routers.health import router as health_router
 
 logger = get_logger(__name__)
@@ -72,6 +73,7 @@ def create_app() -> FastAPI:
     register_middleware(application)        # 内部按 requestId → 日志 → CORS 排序
     register_exception_handlers(application)
     application.include_router(health_router)
+    application.include_router(auth_router)
     return application
 
 
