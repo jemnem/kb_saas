@@ -24,7 +24,8 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator
+from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
 
 from lightrag import LightRAG
@@ -130,7 +131,7 @@ class RagRegistry:
             return rag
 
     @asynccontextmanager
-    async def busy(self, workspace: str) -> AsyncIterator[None]:
+    async def busy(self, workspace: str) -> AsyncGenerator[None]:
         """标记长操作进行中：空闲淘汰跳过该实例，不影响正常读写。"""
         entry = self._entries.get(workspace)
         if entry is None:
