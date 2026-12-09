@@ -6,12 +6,12 @@
 给后端一张脸：登录、知识库列表、文档管理、问答页（流式渲染）。打通 401 自动刷新和错误文案映射。
 
 ### 前置知识
-- React 组件、hooks 基础；TypeScript 基本类型。
+- Vue 3 Composition API（`ref`/`computed`/`watch`/组合式函数）；Pinia 基本用法；TypeScript 基本类型。
 - 知道"API 客户端"是集中封装请求的地方，不在每个组件里散着写 `fetch`。
 
 ### 🔧 具体任务
-1. **脚手架**：`web/` 下建 React + TS + Vite 项目，Base URL 走环境变量，不硬编码。
-2. **API 客户端**：类型化 fetch 封装 + React Query；令牌自动附加；401 自动刷新重试；4xx 不重试、5xx 最多重试 3 次；fetch 失败显示离线提示。
+1. **脚手架**：`web/` 下建 Vue 3 + TS + Vite 项目（UI 用 Element Plus，状态用 Pinia），Base URL 走环境变量，不硬编码。
+2. **API 客户端**：类型化 fetch 封装 + Pinia 管令牌/用户状态；令牌自动附加；401 自动刷新重试；4xx 不重试、5xx 最多重试 3 次；fetch 失败显示离线提示。
 3. **页面**：登录页、知识库列表、文档管理（上传/状态/删除）、问答页（SSE 流式逐字渲染）。
 4. **错误映射**：后端错误码映射成可读文案，不直接把 `code` 甩给用户。
 5. **状态完整**：空态、加载态、错误态、边界态都要设计。
@@ -20,11 +20,11 @@
 | 文件 | 职责 |
 |---|---|
 | `web/src/api/client.ts` | 类型化请求封装、令牌、刷新、重试 |
-| `web/src/api/queries.ts` | React Query 的 hooks |
-| `web/src/pages/Login.tsx` | 登录 |
-| `web/src/pages/KbList.tsx` | 知识库列表 |
-| `web/src/pages/Documents.tsx` | 文档管理 |
-| `web/src/pages/Chat.tsx` | 问答（SSE 流式） |
+| `web/src/stores/auth.ts` | Pinia store：用户与令牌状态、登录/登出/刷新动作 |
+| `web/src/views/Login.vue` | 登录 |
+| `web/src/views/KbList.vue` | 知识库列表 |
+| `web/src/views/Documents.vue` | 文档管理 |
+| `web/src/views/Chat.vue` | 问答（SSE 流式） |
 | `web/.env.example` | API Base URL 占位 |
 
 ### 关键接口或页面

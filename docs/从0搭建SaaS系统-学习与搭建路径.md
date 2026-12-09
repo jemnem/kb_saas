@@ -32,13 +32,13 @@
 | 维度 | 选型 | 为什么（一句） |
 |---|---|---|
 | 后端 | Python + **自建** FastAPI | 引擎是 Python 库，自建门面才能控制埋点、路由、扩展 |
-| 前端 ★ | React + TypeScript + Vite | 生态成熟、类型安全，与引擎自带 WebUI 技术栈一致，便于借鉴交互 |
+| 前端 ★ | Vue 3 + TypeScript + Vite + Element Plus | 开发者已熟 Vue3、React 零基础；单人给后端配前端，用熟栈心智负担最小（2026-12-08 推翻原 React 方案） |
 | 数据库 | PostgreSQL + pgvector（**Redis 暂缓**） | 四类存储全落 PG、按 `workspace` 行过滤；MVP 不引入 Redis，缓存/租约到有触发条件再加 |
 | 图存储 | `PGTableGraphStorage` | 纯 PG 表实现，绕开托管库装不了的 Apache AGE 扩展 |
 | 接口风格 | REST + JSON | 通用、好调试，符合 SaaS 对外暴露 |
 | 实时能力 | **SSE**（查询流式输出） | RAG 答案逐字返回体验最好，比轮询省、比 WebSocket 简单 |
 | 认证 | JWT 短时效访问令牌 + 服务端刷新令牌 + RBAC | 无状态、可水平扩；刷新令牌握在服务端可控可撤销 |
-| API 客户端 ★ | React Query + 类型化 fetch 封装 | 加载/错误态统一、401 自动刷新、跨端类型可对齐 |
+| API 客户端 ★ | Pinia（令牌/用户状态）+ 类型化 fetch 封装 | 状态集中管理、401 自动刷新、加载/错误态统一、跨端类型可对齐 |
 | 服务形态 | 全栈单进程起步（MVP） | 一个进程跑通再谈拆分，和"本地部署、云托管原样搬"一致 |
 | 包管理 ★ | **conda env `kb-saas`**（Python 3.13） + `pip` + `requirements.txt` + lock | 已推翻 venv 方案：统一用 conda 环境管理，锁版本诉求不变 |
 
