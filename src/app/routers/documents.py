@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, File, Response, UploadFile, status
 from pydantic import BaseModel
 
 from app.auth.deps import TenantScope, tenant_workspace
+from app.config import settings
 from app.database import get_pool
 from app.deps import get_registry
 from app.errors import NotFoundError
@@ -118,7 +119,7 @@ async def delete_document(
 ) -> None:
     """删除文档：引擎同步清理 chunk/向量/图，共享实体按引用重建。"""
     result = await doc_service.delete_document(
-        registry, workspace=scope.workspace, doc_id=doc_id
+        registry, get_pool(), workspace=scope.workspace, doc_id=doc_id
     )
     if result is None:
         raise NotFoundError("文档不存在")

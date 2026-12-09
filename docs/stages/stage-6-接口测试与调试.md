@@ -38,3 +38,30 @@
 
 ### 📖 学习重点
 能回答"什么该 mock、什么该用真的""为什么集成测试不能 mock 服务层"。理解测试金字塔，不追求覆盖率数字，追求关键闭环被锁住。
+
+## 实现记录（2026-12-09 完成）
+
+`pytest -q` 13/13 全绿（8 单测 + 5 集成，约 25s）；三项验收全过：坏 DSN 集成测试全红、注入"配额短路"bug 被抓（且过程中自然抓到 2 个真 bug）、还原复绿。
+
+### 测试基建关键决策
+| 决策 | 理由 |
+|---|---|
+| **独立测试库 `kb_saas_test`，会话级 DROP 重建** | 引擎用自有连接写 LIGHTRAG_* 表，事务回滚罩不住引擎数据；独立库每次重建（业务表跑 migration + 引擎表自建）才是彻底隔离 |
+| **DATABASE_URL 在导入 app 前替换（conftest 顶部）** | 它是 config 与 rag_registry._apply_pg_env 的唯一开关；顺序错了测试会打到主库 |
+| **httpx ASGITransport + 同事件循环**（pytest.ini `loop_scope=session`） | TestClient 独立循环与池/引擎后台任务跨循环冲突（Stage 3 教训）；ASGITransport 不跑 lifespan，conftest 手动执行 lifespan 启动段（init_pool + 构建 registry + start_reaper） |
+| **引擎工作目录独立 `data/rag_storage_test`** | 本地锚文件（config_storage_anchor.json）绑定数据库 identity，与主服务共用目录会因"测试库空容器 + 锚属主库"拒绝启动；会话开始清目录重绑 |
+| **注册用户从库直查 id** | 断言库内事实，不信响应转述 |
+
+### 用例覆盖（关键闭环，非覆盖率导向）
+- 单测（mock 仓储/引擎，毫秒级）：kb 名称规则、workspace 服务层生成回归锁、UniqueViolation→409、PDF/txt 提取、上传入口校验、引擎返回兼容层、会话历史正序注入、配额不限额短路不碰库。
+- 集成（真 PG + 真 LLM）：认证全环（重名 409/错密码 401/刷新重放 401）、RBAC 降级 403 + 跨租户 403（防侧信道）、英文 PDF 生命周期（幂等/轮询/删除 404）、**中文 txt 生命周期 + 召回冒烟**（中文提问命中中文实体——测链路通与语言一致，非召回质量；质量评估属 RAG 评测，见 MVP1 待解决 #8）、配额/限流 429（PG 账本写满验证判定，不烧 LLM 预算）。
+
+### 测试抓到的真 bug（集成测试的实战价值）
+1. **documents.py 缺 `settings` import**——upload 限流上线即 500（NameError），E2E 冒烟没测上传限流所以漏网。
+2. **删除文档不清 query 答案缓存**——同句重问命中删除前答案（引擎 query 缓存按问题文本做 key，行内无 doc_id，结构性无法按文档反查）。**已修复**：delete_document 成功分支清 workspace 的 query 类缓存（`cache_type='query'`，extract 缓存保留——它是删除护栏与重建依赖）；集成测试恢复"同句重问"为真实断言（修复回归锁）。附带发现：引擎实例内存缓存短窗口时序（删除清 PG 后立刻查询偶发命中内存旧索引），断言以 PG 行数为准。
+3. 引擎实例内存缓存短窗口时序——删除清 PG 后立刻查询偶发命中内存旧索引（2026-12-09 实测），同属 #7 范畴。
+
+### 测试设计注意点（踩坑记录）
+- 删除后的"答不出来"断言：问题文本不能含文档关键词（fallback 回答会复述问题原词，误判命中）；同句重问会命中答案缓存——中性问法 + 换措辞双避开。
+- 429 用例直接往 PG 账本写满（与真实打满等价），省时省钱；先 DELETE 再 INSERT 会撞限流判定已写的窗口行，用 UPSERT。
+- 冒烟脚本 `scripts/smoke.sh`：health + E2E 闭环（tests/check_stage5_e2e.py），任一失败退出非零。

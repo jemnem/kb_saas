@@ -140,9 +140,9 @@ async def upload_document(
 
 
 async def delete_document(
-    registry: RagRegistry, *, workspace: str, doc_id: str
+    registry: RagRegistry, pool: asyncpg.Pool, *, workspace: str, doc_id: str
 ) -> dict | None:
-    """删除文档编排：预检 → 引擎同步删除 → 结果分流。
+    """删除文档编排：预检 → 引擎同步删除 → 结果分流 → 清 query 答案缓存。
 
     引擎护栏（lightrag-hku==1.5.8）：
     - 共享实体按引用重建——被别的文档 chunk 引用的实体不会误删，删完
@@ -172,6 +172,14 @@ async def delete_document(
         # 文档已标 DELETING，重试 = 用户再调一次删除接口
         raise ConflictError(f"删除未完成，文档已进入待重试状态：{result.message}")
 
+    # 清 workspace 的 query 答案缓存：引擎 query 缓存按问题文本做 key、
+    # 行内无 doc_id，无法按文档反查（源码 _REFERENCE_CARRYING_CACHE_TYPES
+    # 仅含 "extract"）——不清会让已删内容经同句/相似问命中删除前答案。
+    # 只清 query 类：extract 缓存是删除护栏与重建的依赖，清了会重烧账单。
+    await pool.execute(
+        "DELETE FROM lightrag_llm_cache WHERE workspace=$1 AND cache_type='query'",
+        workspace,
+    )
     logger.info(
         "文档已删除",
         extra={"workspace": workspace, "doc_id": doc_id, "detail": result.message},
