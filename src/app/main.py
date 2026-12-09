@@ -29,7 +29,10 @@ from app.logging import configure_logging, get_logger
 from app.middleware import register_middleware
 from app.rag_registry import RagRegistry
 from app.routers.auth import router as auth_router
+from app.routers.documents import router as documents_router
 from app.routers.health import router as health_router
+from app.routers.kb import router as kb_router
+from app.routers.query import router as query_router
 
 logger = get_logger(__name__)
 
@@ -74,6 +77,9 @@ def create_app() -> FastAPI:
     register_exception_handlers(application)
     application.include_router(health_router)
     application.include_router(auth_router)
+    application.include_router(kb_router)
+    application.include_router(documents_router)
+    application.include_router(query_router)
     return application
 
 

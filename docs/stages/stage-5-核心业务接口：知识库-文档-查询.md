@@ -78,3 +78,44 @@
 
 ### 📖 学习重点
 能说清每层的职责边界、为什么控制器不写业务、为什么配额属于服务层而非认证层。能独立讲出"一条查询请求从进来到返回经过哪些模块"。
+
+## 实现记录（2026-12-09 完成）
+
+分 6 步实现并逐步验证，端到端闭环脚本 `tests/check_stage5_e2e.py`（注册→建库→上传 PDF→轮询→SSE 提问→删文档→再问确认答不出→删库）7 步全过，实测数据已清理。
+
+### 新增模块
+| 文件 | 职责 |
+|---|---|
+| `routers/kb.py` / `documents.py` / `query.py` | 三组接口路由（解析/校验/调服务，不写业务规则） |
+| `services/kb_service.py` | 名称校验、workspace 生成、删库编排（先清引擎再删业务行） |
+| `services/doc_service.py` | 上传编排、幂等查重、状态查询兼容层、删除结果分流 |
+| `services/query_service.py` | 会话上下文构建（最近 10 条正序注入）、流式检索、回复落库 |
+| `services/quota_service.py` | 日配额：单事务 UPSERT 自增 + 租户 SUM 判定，超限抛 429 自增随事务回滚 |
+| `repos/kb_repo.py` / `conversation_repo.py` | 业务表访问 |
+| `migrations/003~005` | 会话消息表；用量计数表（主键 tenant/day/kind/**user**，成员级留痕） |
+| `ratelimit.py` | PG 窗口表限流器（migration 006）：固定分钟窗口 UPSERT，跨实例共享账本、云上自动扩容安全；被拒请求随事务回滚撤销计数，窗口翻转顺带清过期行（免定时任务）。query/upload 均挂限流（`RATE_LIMIT_*_PER_MINUTE`）。规模升级路径见 MVP1 待解决 #5 |
+
+### 关键设计决策
+1. **workspace 由服务层生成（uuid4.hex），绝不出现在请求参数和响应体**——它是引擎存储命名空间，结构上不可伪造，归属链 kb_id → 查 kb 行 → 校验租户 → 推导 workspace。**创建时机分两层**：`POST /kb` 只生成字符串随 kb 行一并 INSERT（约 15ms，无任何物理存储）；引擎实例/存储行在第一次引擎操作（上传/查询）触发 `registry.get(workspace)` 时才懒创建——workspace 物理上是所有 LIGHTRAG 表的分区列，天然无需初始化。
+2. **建库/删库 admin-only 的角色语义**：kb 是配额与成本的容器，"建库 = 开通资源"类决策收在管理员手里（同构 GitHub org 只有 owner 建 repo）。隐式租户模式下个人用户注册即 owner（无感），团队租户成员只拿 member（用库不建库）——一条规则覆盖个人与协作两种场景，且防止 member 绕开管理面无限开新容器。将来多成员自助建库做成套餐级权限开关（如 `can_create_kb`）即可，模型不动。
+3. **状态事实源 = 引擎 DOC_STATUS 表**，业务表不冗余状态；文档归属靠 workspace 结构推导，不建文档业务表。
+4. **幂等键 = 文件名 mdhash**（引擎固定 doc_id 生成规则），同名任何状态均判重，重传返回现状。
+5. **后台入库/删除/查询全程包在 `registry.busy(workspace)`**——引擎处理耗时分钟级，不标 busy 会被空闲淘汰在处理中途 finalize 实例。
+6. **删除结果分流**：引擎 `adelete_by_doc_id` 同步编排返回 success/not_found/not_allowed/fail 四态，服务层分别映射 204/404/409/409；共享实体护栏由引擎保证（按剩余文档重建引用），失败文档标 DELETING，重试 = 再调一次删除。`delete_llm_cache=True` 一并清抽取缓存。
+7. **SSE 事件协议**：meta（下发 session_id）→ token×N → done/error；HTTP 头发出后错误只能用事件告知。落库时序：meta 后即存 user 消息，流结束存 assistant；客户端断开（CancelledError/GeneratorExit，BaseException 子类，`except Exception` 接不住）保存已产出部分后原样上抛。
+8. **配额两层防线**：限流（突发，内存滑动窗，键=tenant_id）→ 日配额（PG 持久，请求开始即计，宁严勿松）。计数行带 user_id 留审计线索，判定按租户 SUM。
+
+### 引擎集成踩坑（LightRAG 1.5.8 实测）
+- **流式判定按返回类型**：引擎以 `str`=非流式、`AsyncIterator`=流式判别，`unified_llm` 忽略 `stream` kwarg 会导致 stream=True 形同虚设（客户端 120s 无输出）。已按 kwarg 分流到 `unified_llm_stream`。
+- **EmbeddingFunc 必须**：返回 2D numpy（引擎用 `.ndim`/`.shape`）；包装函数须模块级 + partial（绑定方法被引擎 deepcopy 时不可 pickle）；embedding 客户端与 LLM 客户端分离（.env 的 EMBEDDING_BINDING_* 指向 SiliconFlow）。
+- **换 embedding 模型后旧 workspace 拒绝启动**（EmbeddingBaselineMismatchError），旧库需重建；删库编排对旧模型 workspace 会失败（低频，记 MVP1 待解决 #3）。
+- **引擎返回形态不稳定**：DOC_STATUS 查询/检索结果时而 dict 时而对象，doc_service/query_service 统一走兼容 helper。
+- **空库查询返回 str 而非 async generator**（含 query 缓存命中场景），`stream_answer` 需兼容两种形态。
+- **日志 extra 键名避开标准库保留字**：`{"message": ...}` 覆盖 LogRecord.message 导致 logging 抛 KeyError。
+
+### 实测事实
+- **`LLM_THINKING=disabled`（2026-12-09 补）**：doubao-seed 默认开深度思考是全链路延迟元凶。关思考后同题对比：2.1s/53 tokens vs 16.0s/1089 tokens；端到端复测 PDF 入库 130s→7s，首轮 SSE 查询 65s→3.3s，keyword 抽取 40.4s/3139tok→1.1s/15tok，抽取结果结构不变（3 实体 2 关系）。已确认：**抽取/关键词这类结构化任务关思考无质量损失**，仅自由生成类回答可酌情开启。
+- 删除文档引擎日志完整可见：purge 实体/关系按引用判定重建或删除 → chunk 清理 → LLM 缓存清理 → 全表 0 残留。
+- 删库顺序（先清引擎 13 storages drop+finalize，再删业务行）经 E2E 验证；conversation_message 随 kb 删除级联清空。
+- 配额判定：自增与租户 SUM 同事务，超限 429 且自增回滚（无超卖）；跨租户隔离实测通过。
+- 遗留问题统一沉淀在 `docs/MVP1待解决问题.md`（6 条：SSE 断开不完整、首 token 延迟、embedding 基线、跨库检索、限流内存化、credits 化）。

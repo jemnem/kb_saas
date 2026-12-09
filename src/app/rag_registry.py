@@ -23,11 +23,13 @@ import os
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from collections.abc import AsyncGenerator
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
 
+import numpy as np
 from lightrag import LightRAG
 from lightrag.utils import EmbeddingFunc, validate_workspace
 
@@ -38,6 +40,18 @@ logger = get_logger(__name__)
 
 DEFAULT_MAX_IDLE_SECONDS = 300  # 空闲 5 分钟淘汰
 DEFAULT_REAP_INTERVAL_SECONDS = 30
+
+
+async def _embed_as_2d_array(
+    texts: list[str], *, embedding_func: Callable[[list[str]], Awaitable[list[list[float]]]]
+) -> np.ndarray:
+    """EmbeddingFunc 契约要求 2D numpy 数组 (向量数, 维度)，
+    llm_client 返回 list[list[float]]，在此统一转换。
+
+    必须是模块级函数经 partial 注入依赖：引擎初始化会 deepcopy 配置，
+    绑定方法会把持有 asyncio.Task 的注册表一起拖进 deepcopy（不可 pickle）。
+    """
+    return np.asarray(await embedding_func(texts), dtype=np.float32)
 
 
 def _apply_pg_env() -> None:
@@ -120,7 +134,7 @@ class RagRegistry:
                 llm_model_name=settings.llm_model,
                 embedding_func=EmbeddingFunc(
                     embedding_dim=settings.embedding_dim,
-                    func=self._embedding_func,
+                    func=partial(_embed_as_2d_array, embedding_func=self._embedding_func),
                     # 向量表按模型名加后缀隔离：换嵌入模型时新旧向量不混表
                     model_name=settings.embedding_model,
                 ),

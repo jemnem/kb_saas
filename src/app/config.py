@@ -53,6 +53,9 @@ class Settings:
     openai_api_key: str
     embedding_model: str
     embedding_dim: int
+    # 向量可走独立供应商（不同 host/key）：默认回落到主 LLM 接入点
+    embedding_api_base: str
+    embedding_api_key: str
 
     # CORS 显式来源（Stage 3）：生产必须列出真实前端域名，绝不用通配符
     cors_origins: tuple[str, ...] = field(default=("http://localhost:5173",))
@@ -66,6 +69,13 @@ class Settings:
     llm_max_concurrency: int = field(default=8)
     llm_retry_attempts: int = field(default=2)
     llm_retry_backoff_seconds: float = field(default=1.0)
+    # doubao-seed 系列深度思考开关（enabled/disabled）：思考输出会显著拖慢首 token
+    llm_thinking: str = field(default="disabled")
+    # 配额与限流（Stage 5）：0 表示不限制
+    quota_query_per_day: int = field(default=100)
+    quota_upload_per_day: int = field(default=50)
+    rate_limit_query_per_minute: int = field(default=10)
+    rate_limit_upload_per_minute: int = field(default=30)
 
 
 def _get(key: str, default: str | None = None) -> str:
@@ -105,9 +115,16 @@ def load_settings() -> Settings:
         openai_api_key=_get("OPENAI_API_KEY"),
         embedding_model=_get("EMBEDDING_MODEL", "text-embedding-3-small"),
         embedding_dim=int(_get("EMBEDDING_DIM", "1536")),
+        embedding_api_base=_get("EMBEDDING_BINDING_HOST", _get("OPENAI_API_BASE", "https://api.openai.com/v1")),
+        embedding_api_key=_get("EMBEDDING_BINDING_API_KEY", _get("OPENAI_API_KEY")),
         llm_max_concurrency=int(_get("LLM_MAX_CONCURRENCY", "8")),
         llm_retry_attempts=int(_get("LLM_RETRY_ATTEMPTS", "2")),
         llm_retry_backoff_seconds=float(_get("LLM_RETRY_BACKOFF_SECONDS", "1.0")),
+        llm_thinking=_get("LLM_THINKING", "disabled"),
+        quota_query_per_day=int(_get("QUOTA_QUERY_PER_DAY", "100")),
+        quota_upload_per_day=int(_get("QUOTA_UPLOAD_PER_DAY", "50")),
+        rate_limit_query_per_minute=int(_get("RATE_LIMIT_QUERY_PER_MINUTE", "10")),
+        rate_limit_upload_per_minute=int(_get("RATE_LIMIT_UPLOAD_PER_MINUTE", "30")),
     )
 
 
