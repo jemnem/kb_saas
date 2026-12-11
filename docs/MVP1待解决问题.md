@@ -113,3 +113,33 @@
 **现状**：Stage 6 集成测试的召回冒烟是二值断言（命中/不命中），不是质量评估。
 
 **方案方向**：建标注集（问题 + 期望命中的文档/要点），跑批量检索统计命中率/排序位置；或引入 RAGAS 类框架评估 faithfulness/relevance。属于产品化阶段工作，不塞进 pytest。
+
+## 9. 会话重命名与删除（问答页会话管理不完整）
+
+**发现时间**：2026-12-11，Stage 7 问答模块体验评审。
+
+**场景**：用户希望对左侧「会话历史」中的会话改名或删除（误建的会话、过时话题），目前两个操作都不可用。
+
+**现状**：会话标题是列表查询时从 `conversation_message` 聚合动态取"首条用户消息"生成的（见 [conversation_repo.list_sessions](../src/app/repos/conversation_repo.py)），没有可写的标题存储，也没有删除接口；前端会话项无任何操作入口。
+
+**方案方向**：
+
+1. 迁移：新增会话级 title 存储（在 `migrations/003_conversation.sql` 基础上加列，或建 conversation 会话表）；
+2. 后端两个接口：`PATCH /kb/{kb_id}/sessions/{session_id}`（改标题；列表查询时自定义标题优先、首条用户消息兜底）与 `DELETE /kb/{kb_id}/sessions/{session_id}`（消息连带清理），权限沿用 `tenant_workspace`；
+3. 前端：会话项 hover 显示重命名/删除操作（重命名行内编辑、删除带"不可恢复"确认），删除当前活跃会话后清空 activeKey。
+
+## 10. 问答检索选项未暴露（LightRAG QueryParam 大量可配项被硬编码）
+
+**发现时间**：2026-12-11，Stage 7 问答模块体验评审。
+
+**场景**：LightRAG `QueryParam` 提供丰富的查询配置（检索模式/回答格式/用户自定义指令等），但当前接口只透传 `query + session_id`，`mode="mix"` 等在 [query_service.py](../src/app/services/query_service.py) 硬编码，用户无法控制回答行为。
+
+**现状**：`QueryIn` 仅两个必选字段；检索模式固定 mix、回答格式固定 Multiple Paragraphs、无自定义指令通道。
+
+**方案方向**（已调研，最小可行集）：
+
+1. **检索模式 `mode`**：local（实体细节）/ global（全局主题）/ hybrid / naive（纯向量）/ mix（图谱+向量，现值）/ bypass（不检索直答）。前端术语翻译为「标准 / 全局 / 快速回答」下拉，不裸露英文枚举；
+2. **回答格式 `response_type`**：Multiple Paragraphs / Bullet Points / Single Paragraph → 「详述 / 要点 / 简短」；
+3. **自定义要求 `user_prompt`**：可选输入框（如"用表格对比"），注入 prompt 模板。
+
+进阶项按需跟进：`top_k`/`chunk_top_k` 做"详尽/平衡"档位（裸数字不进 UI）；`only_need_context` 可做"查看引用原文"调试入口；`enable_rerank` 与 token 预算类（max_entity/relation/total_tokens）保持全局配置。后端改动小：`QueryIn` 加三个可选字段（白名单校验）透传 QueryParam，缺省维持现值、契约向后兼容。

@@ -1,0 +1,308 @@
+/* 与原型 stage7-prototype.html 登录页样式 1:1 对应 */
+.login-wrap {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  z-index: 10;
+}
+
+/* ---------- 左：品牌区 ---------- */
+.login-brand {
+  flex: 1.15;
+  background: var(--brand-ink);
+  color: #dfeee2;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 64px;
+  overflow: hidden;
+}
+
+.login-brand::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgba(230, 241, 233, 0.09) 1.5px, transparent 1.5px);
+  background-size: 26px 26px;
+}
+
+.login-brand h1 {
+  font-family: var(--font-display);
+  font-weight: 900;
+  font-size: 44px;
+  line-height: 1.4;
+  position: relative;
+  z-index: 1;
+  max-width: 520px;
+  margin: 0;
+}
+
+.login-brand h1 em {
+  font-style: normal;
+  color: #3fd08c;
+}
+
+.login-brand p {
+  position: relative;
+  z-index: 1;
+  margin-top: 20px;
+  color: #9db8a6;
+  max-width: 420px;
+  font-size: 15px;
+}
+
+.login-mark {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 48px;
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 700;
+  color: #e8f2ea;
+}
+
+.login-mark .logo {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  background: #123826;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ---------- 右：登录卡 ---------- */
+.login-panel {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--paper);
+  position: relative;
+}
+
+.login-card {
+  width: min(440px, calc(100vw - 48px));
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 42px 40px 36px;
+  box-shadow: var(--shadow);
+}
+
+.login-card h2 {
+  font-family: var(--font-display);
+  font-size: 26px;
+  margin: 0 0 8px;
+  color: var(--ink);
+}
+
+.login-card .sub {
+  color: var(--muted);
+  margin-bottom: 30px;
+  font-size: 14px;
+}
+
+.expired-banner {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border: 1px solid rgba(169, 119, 28, 0.3);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 13px;
+  margin-bottom: 18px;
+}
+
+.field {
+  margin-bottom: 20px;
+}
+
+.field label {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  margin-bottom: 8px;
+  color: var(--ink);
+}
+
+.field .err-msg {
+  color: var(--danger);
+  font-size: 12px;
+  margin-top: 5px;
+  display: none;
+}
+
+.field.invalid .err-msg {
+  display: block;
+}
+
+.input {
+  width: 100%;
+  padding: 12px 14px;
+  font-size: 15px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  transition:
+    border 0.15s,
+    box-shadow 0.15s;
+  color: var(--ink);
+}
+
+.input:focus {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 2px rgba(14, 107, 67, 0.14);
+  outline: none;
+}
+
+.field.invalid .input {
+  border-color: var(--danger);
+}
+
+.login-extra {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin: 8px 0 24px;
+  font-size: 13px;
+}
+
+.login-extra a {
+  color: var(--brand);
+  text-decoration: none;
+}
+
+.login-extra a:hover {
+  text-decoration: underline;
+}
+
+.switch {
+  position: relative;
+  width: 34px;
+  height: 18px;
+  background: #c9d2c6;
+  border-radius: 999px;
+  transition: 0.15s;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  transition: 0.15s;
+}
+
+.switch.on {
+  background: var(--brand);
+}
+
+.switch.on::after {
+  left: 18px;
+}
+
+.remember {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+
+/* 主按钮（对应原型 .btn .btn-primary） */
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  padding: 13px 16px;
+  border-radius: 8px;
+  font-weight: 500;
+  font-size: 16px;
+  font-family: inherit;
+  border: 1px solid transparent;
+  background: var(--brand);
+  color: #fff;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.btn-primary:hover {
+  background: var(--brand-deep);
+}
+
+.btn-primary:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.login-switch {
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 20px;
+}
+
+.login-switch a {
+  color: var(--brand);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.login-switch a:hover {
+  text-decoration: underline;
+}
+
+/* ---------- 响应式 ---------- */
+@media (max-width: 960px) {
+  .login-brand {
+    display: none;
+  }
+
+  .login-card {
+    padding: 34px 30px 30px;
+  }
+}
+
+@media (max-width: 480px) {
+  .login-card {
+    border-radius: 12px;
+    padding: 28px 22px 26px;
+  }
+
+  .login-brand h1 {
+    font-size: 36px;
+  }
+
+  .login-brand {
+    padding: 40px 32px;
+  }
+}
+
+@media (max-height: 700px) {
+  .login-card {
+    padding: 28px 32px 26px;
+  }
+
+  .login-card h2 {
+    font-size: 23px;
+  }
+
+  .login-card .sub {
+    margin-bottom: 20px;
+  }
+
+  .field {
+    margin-bottom: 14px;
+  }
+}

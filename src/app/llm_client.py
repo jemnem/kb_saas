@@ -40,6 +40,9 @@ _embedding_client: AsyncOpenAI | None = None
 # 供验证脚本/埋点消费的进程级计数器
 stats: dict[str, int] = {"calls": 0, "llm_tokens_in": 0, "llm_tokens_out": 0, "embedding_calls": 0}
 
+# 向量单条输入安全长度（供应商 400 阈值实测在 12k~15k 字符，取保守值）
+_MAX_EMBED_CHARS = 8000
+
 # 允许透传给供应商的生成参数；其余 kwargs（如 LightRAG 的
 # keyword_extraction）属于调用方语义，不发给 API
 _PROVIDER_KEYS = frozenset({"temperature", "max_tokens", "top_p"})
@@ -259,6 +262,10 @@ async def unified_llm_stream(
 
 async def unified_embedding(texts: list[str], *, timeout_seconds: int | None = None) -> list[list[float]]:
     """统一的向量生成入口，与 unified_llm 共享闸门/超时/重试。"""
+    # bge-m3 单条输入超上限（实测 ~12k 字符起供应商返回 400 code 20015）会让
+    # 整批失败；LightRAG 合并同名关系时拼接描述可能产生超长文本。检索向量
+    # 对截尾不敏感，统一截断到安全长度，避免一条坏数据炸掉整批 2941 条。
+    texts = [t[:_MAX_EMBED_CHARS] for t in texts]
     trace_id = _new_trace_id()
     timeout = timeout_seconds if timeout_seconds is not None else settings.llm_timeout_seconds
 

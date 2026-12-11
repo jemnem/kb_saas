@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -24,6 +25,10 @@ from app.rag_registry import RagRegistry
 from app.repos import conversation_repo
 
 logger = get_logger(__name__)
+
+# 整串回复的模拟打字参数：每片字符数与间隔，控制"逐字感"与总时长
+_STR_CHUNK_CHARS = 12
+_STR_CHUNK_DELAY_S = 0.03
 
 
 @dataclass
@@ -60,7 +65,11 @@ async def stream_answer(
     async with registry.busy(workspace):
         result = await rag.aquery(query, param=param)
         if isinstance(result, str):
-            yield result
+            # 缓存命中/无上下文时引擎直接返回整串：切片模拟打字吐出，
+            # 避免前端 typing-dots 后一帧收到全部文本（非流式观感）
+            for i in range(0, len(result), _STR_CHUNK_CHARS):
+                yield result[i : i + _STR_CHUNK_CHARS]
+                await asyncio.sleep(_STR_CHUNK_DELAY_S)
             return
         async for token in result:
             yield token

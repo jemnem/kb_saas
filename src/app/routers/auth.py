@@ -6,8 +6,9 @@
   用户也做一次哈希校验（dummy hash），抹平响应时间差——防止枚举用户名。
 - 刷新令牌轮换：旧令牌标记 used_at 后发新对；已用令牌再次出现 = 重放嫌疑，
   吊销该用户全部会话（OAuth2 最佳实践，宁可全下线不可放过盗用）。
-- MVP 阶段刷新令牌随响应体返回（curl/Postman 可测）；Stage 7 前端接入时
-  改为 HttpOnly Cookie 传递（文档"常见坑"：localStorage 会被 XSS 偷走）。
+- Stage 7 已接入前端：刷新令牌随 Set-Cookie 写入 HttpOnly Cookie（JS 不可读），
+  /auth/refresh 优先读 Cookie；body 传参保留兼容 curl/Postman。localStorage 会被
+  XSS 偷走，所以前端 access token 只存内存。
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from __future__ import annotations
 import re
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, Response, status
 from pydantic import BaseModel, Field
 
 from app.auth.deps import CurrentUser, current_user
@@ -24,6 +25,7 @@ from app.auth.jwt import (
     hash_refresh_token,
     new_refresh_token,
 )
+from app.config import settings
 from app.database import get_pool
 from app.errors import UnauthorizedError
 from app.logging import get_logger
@@ -51,7 +53,24 @@ class LoginIn(BaseModel):
 
 
 class RefreshIn(BaseModel):
-    refresh_token: str = Field(min_length=16, max_length=256)
+    # Stage 7 起令牌主要来自 HttpOnly Cookie，body 字段退化为可选兼容项
+    refresh_token: str | None = Field(default=None, min_length=16, max_length=256)
+
+
+# 刷新令牌的 HttpOnly Cookie（Stage 7）：path 限定到 /auth，JS 不可读
+REFRESH_COOKIE = "kb_refresh_token"
+
+
+def _set_refresh_cookie(response: Response, raw: str) -> None:
+    response.set_cookie(
+        key=REFRESH_COOKIE,
+        value=raw,
+        httponly=True,
+        samesite="lax",
+        path="/auth",
+        max_age=settings.refresh_token_expire_days * 24 * 3600,
+        secure=settings.app_env == "prod",
+    )
 
 
 class UserOut(BaseModel):
@@ -79,7 +98,7 @@ class RefreshedOut(BaseModel):
 
 
 @router.post("/register", response_model=TokenPairOut, status_code=status.HTTP_201_CREATED)
-async def register(body: RegisterIn) -> TokenPairOut:
+async def register(body: RegisterIn, response: Response) -> TokenPairOut:
     """注册即建默认租户（隐式租户模式），注册者是 owner，直接返回令牌对。"""
     pool = get_pool()
     user = await user_repo.create_user_with_tenant(
@@ -88,11 +107,13 @@ async def register(body: RegisterIn) -> TokenPairOut:
         password_hash=password_hasher.hash(body.password),
         tenant_name=f"{body.username}的默认空间",
     )
-    return await _issue_tokens(pool, user)
+    tokens = await _issue_tokens(pool, user)
+    _set_refresh_cookie(response, tokens.refresh_token)
+    return tokens
 
 
 @router.post("/login", response_model=TokenPairOut)
-async def login(body: LoginIn) -> TokenPairOut:
+async def login(body: LoginIn, response: Response) -> TokenPairOut:
     pool = get_pool()
     user = await user_repo.get_user_by_username(pool, body.username)
     if user is None:
@@ -101,13 +122,24 @@ async def login(body: LoginIn) -> TokenPairOut:
         raise UnauthorizedError("用户名或密码错误")
     if not password_hasher.verify(body.password, user["password_hash"]):
         raise UnauthorizedError("用户名或密码错误")
-    return await _issue_tokens(pool, user)
+    tokens = await _issue_tokens(pool, user)
+    _set_refresh_cookie(response, tokens.refresh_token)
+    return tokens
 
 
 @router.post("/refresh", response_model=RefreshedOut)
-async def refresh(body: RefreshIn) -> RefreshedOut:
+async def refresh(
+    request: Request,
+    response: Response,
+    body: RefreshIn | None = None,
+) -> RefreshedOut:
+    """刷新令牌对：优先读 HttpOnly Cookie，兼容 body 传参（curl/Postman 可测）。"""
+    raw_token = request.cookies.get(REFRESH_COOKIE) or (body.refresh_token if body else None)
+    if raw_token is None:
+        raise UnauthorizedError("缺少刷新令牌")
+
     pool = get_pool()
-    row = await user_repo.get_refresh_token_row(pool, hash_refresh_token(body.refresh_token))
+    row = await user_repo.get_refresh_token_row(pool, hash_refresh_token(raw_token))
     if row is None:
         raise UnauthorizedError("刷新令牌无效")
 
@@ -130,6 +162,7 @@ async def refresh(body: RefreshIn) -> RefreshedOut:
     await user_repo.insert_refresh_token(
         pool, user_id=str(row["user_id"]), token_hash=token_hash, expires_at=expires_at
     )
+    _set_refresh_cookie(response, raw)
     return RefreshedOut(
         access_token=create_access_token(str(row["user_id"])),
         refresh_token=raw,

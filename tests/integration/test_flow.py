@@ -108,6 +108,9 @@ async def test_auth_full_cycle(client, app_runtime):
     # 刷新 → 新令牌可用 → 旧 refresh 重放 401
     r = await client.post("/auth/refresh", json={"refresh_token": tokens["refresh_token"]})
     assert r.status_code == 200
+    # Stage 7 起刷新令牌随 Set-Cookie 轮换；cookie jar 里存着最新令牌，
+    # 不清掉会掩盖"重放旧 body 令牌"的重放检测场景
+    client.cookies.delete("kb_refresh_token")
     r = await client.post("/auth/refresh", json={"refresh_token": tokens["refresh_token"]})
     assert r.status_code == 401
 

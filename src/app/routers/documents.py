@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, File, Response, UploadFile, status
+from lightrag.kg.shared_storage import get_namespace_data
 from pydantic import BaseModel
 
 from app.auth.deps import TenantScope, tenant_workspace
@@ -54,6 +55,22 @@ class DocStatusOut(BaseModel):
     error_msg: str | None
     created_at: str
     updated_at: str
+
+
+class PipelineOut(BaseModel):
+    """workspace 级流水线动态（LightRAG pipeline_status 透出，供进度详情展示）。
+
+    引擎不记录逐文档的百分比进度；这里给的是当前流水线的阶段快照：
+    busy + 批次计数 + 最新动态消息 + 历史消息尾部。
+    """
+
+    busy: bool
+    job_name: str
+    docs: int
+    batchs: int
+    cur_batch: int
+    latest_message: str
+    history_messages: list[str]
 
 
 # ---------- 接口 ----------
@@ -109,6 +126,32 @@ async def get_document_status(
     if status is None:
         raise NotFoundError("文档不存在")
     return DocStatusOut(**status)
+
+
+@router.get("/{kb_id}/documents/pipeline", response_model=PipelineOut)
+async def get_pipeline_dynamic(
+    scope: TenantScope = Depends(tenant_workspace),
+    registry: RagRegistry = Depends(get_registry),
+) -> PipelineOut:
+    """workspace 级流水线动态：供前端进度详情页展示"引擎此刻在干什么"。
+
+    先拿引擎实例——LightRAG 初始化时才会创建该 workspace 的
+    pipeline_status 命名空间（幂等），避免读未初始化的共享数据。
+    history_messages 全量返回：引擎侧有 5000 条上限原地裁剪兜底，
+    超长任务最旧日志会物理消失，属引擎行为。
+    """
+    await registry.get(scope.workspace)
+    ps = await get_namespace_data("pipeline_status", workspace=scope.workspace)
+    history = list(ps.get("history_messages", []))
+    return PipelineOut(
+        busy=bool(ps.get("busy", False)),
+        job_name=str(ps.get("job_name", "-")),
+        docs=int(ps.get("docs", 0) or 0),
+        batchs=int(ps.get("batchs", 0) or 0),
+        cur_batch=int(ps.get("cur_batch", 0) or 0),
+        latest_message=str(ps.get("latest_message", "")),
+        history_messages=history,
+    )
 
 
 @router.delete("/{kb_id}/documents/{doc_id}", status_code=status.HTTP_204_NO_CONTENT)

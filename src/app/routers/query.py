@@ -28,6 +28,7 @@ from app.errors import BadRequestError
 from app.logging import get_logger
 from app.rag_registry import RagRegistry
 from app.ratelimit import enforce_rate_limit
+from app.repos import conversation_repo
 from app.services import query_service, quota_service
 
 logger = get_logger(__name__)
@@ -88,6 +89,15 @@ async def query_kb(
             ):
                 answer_parts.append(token)
                 yield _sse("token", {"content": token})
+            # chunks 数是普通路径是否真流式的直接证据：=1 即整块到达
+            logger.info(
+                "查询流完成",
+                extra={
+                    "session_id": ctx.session_id,
+                    "chunks": len(answer_parts),
+                    "chars": len("".join(answer_parts)),
+                },
+            )
             await query_service.save_message(
                 get_pool(), tenant_id=scope.user.tenant_id, kb_id=scope.kb_id,
                 session_id=ctx.session_id, role="assistant",
@@ -128,3 +138,40 @@ async def query_kb(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@router.get("/{kb_id}/sessions")
+async def list_sessions(
+    scope: TenantScope = Depends(tenant_workspace),
+) -> list[dict]:
+    """该知识库的会话列表（最近活跃在前，首条用户消息作标题）。"""
+    rows = await conversation_repo.list_sessions(
+        get_pool(), tenant_id=scope.user.tenant_id, kb_id=scope.kb_id
+    )
+    return [
+        {
+            "session_id": r["session_id"],
+            "title": r["title"],
+            "msg_count": r["msg_count"],
+            "last_active_at": r["last_active_at"],
+        }
+        for r in rows
+    ]
+
+
+@router.get("/{kb_id}/sessions/{session_id}/messages")
+async def get_session_messages(
+    kb_id: str,
+    session_id: str,
+    scope: TenantScope = Depends(tenant_workspace),
+) -> list[dict]:
+    """恢复历史会话用的全量消息（时间正序）。"""
+    if len(session_id) > 64:
+        raise BadRequestError("会话标识不合法")
+    rows = await conversation_repo.list_messages(
+        get_pool(), tenant_id=scope.user.tenant_id, kb_id=scope.kb_id, session_id=session_id
+    )
+    return [
+        {"role": r["role"], "content": r["content"], "created_at": r["created_at"]}
+        for r in rows
+    ]
