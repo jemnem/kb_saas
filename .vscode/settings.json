@@ -1,0 +1,8 @@
+{
+  "files.associations": {
+    "tsconfig*.json": "jsonc",
+    "tsconfig.*.json": "jsonc"
+  },
+  "typescript.tsdk": "src/web/node_modules/typescript/lib",
+  "typescript.enablePromptUseWorkspaceTsdk": true
+}
