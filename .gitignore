@@ -5,6 +5,7 @@
 # 运行产物
 logs/
 data/
+.trae-html-share-packages/
 
 # Python
 __pycache__/
