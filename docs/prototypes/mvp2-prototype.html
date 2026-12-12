@@ -452,6 +452,8 @@ tr:hover td{background:rgba(230,241,233,.35)}
   cursor:pointer;user-select:none;
 }
 .src-title{font-size:12px;font-weight:700;font-family:var(--font-display);color:var(--brand-ink)}
+.src-summary{font-size:11px;color:var(--muted);font-weight:400}
+.src-panel.open .src-summary{display:none}
 .src-arrow{font-size:10px;color:var(--muted);transition:transform .15s;display:inline-block}
 .src-panel.open .src-arrow{transform:rotate(180deg)}
 .src-body{display:flex;flex-direction:column;gap:8px;padding:2px 12px 10px}
@@ -477,6 +479,8 @@ tr:hover td{background:rgba(230,241,233,.35)}
   color:var(--brand-deep);border:1px solid var(--brand-line);font-family:var(--font-mono);
 }
 .src-desc{font-size:12px;color:var(--muted);margin:2px 0 6px}
+@keyframes srcFlash{0%{background:var(--brand-soft);border-color:var(--brand)}100%{background:var(--paper);border-color:var(--border)}}
+.src-card.flash{animation:srcFlash 1.2s ease-out}
 .ex-item{position:relative;padding:10px 40px 10px 12px;border-radius:8px;cursor:pointer;margin-bottom:2px;border:1px solid transparent}
 .ex-item:hover{background:var(--brand-soft)}
 .ex-title{font-size:13px;font-weight:500;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1086,12 +1090,12 @@ const CANNED_SOURCES = {
      snippet:'基于 PG 窗口表实现固定窗口计数，每请求 UPSERT 自增，被拒请求随事务回滚撤销计数，无超卖。跨实例共享同一张账本表，云上自动扩容安全。窗口翻转顺带清理过期行，无需定时任务。'},
   ],
   entities: [
-    {name:'rate_limit_window', type:'component', desc:'限流窗口表：固定分钟窗口计数账本，键为租户 ID。'},
-    {name:'quota_service', type:'service', desc:'日配额判定：单事务 UPSERT 自增 + 租户 SUM 判定。'},
+    {name:'rate_limit_window', type:'component', desc:'限流窗口表：固定分钟窗口计数账本，键为租户 ID。', schunk:0},
+    {name:'quota_service', type:'service', desc:'日配额判定：单事务 UPSERT 自增 + 租户 SUM 判定。', schunk:0},
   ],
   relationships: [
     {src:'rate_limit_window', tgt:'quota_service', keywords:'协同防护',
-     desc:'限流挡突发、配额控全天预算，两道闸门先限流后配额。'},
+     desc:'限流挡突发、配额控全天预算，两道闸门先限流后配额。', schunk:0},
   ],
 };
 
@@ -1880,10 +1884,10 @@ function renderMdLite(md){
 /* ================= MVP2R · 依据来源面板（引擎原生材料级溯源） ================= */
 function renderSources(bubble, src){
   const panel = document.createElement('div');
-  panel.className = 'src-panel open'; // 默认展开，可点击标题行收起
+  panel.className = 'src-panel'; // L0 默认收起为一行摘要 chip，点击展开
   const groups = [
-    ['chunks', 'Chunks', s=>`
-      <div class="src-card" onclick="toggleSrcCard(this)">
+    ['chunks', 'Chunks', (s, i)=>`
+      <div class="src-card" data-si="${i}" onclick="toggleSrcCard(this)">
         <div class="src-chunk-head">📄 ${s.file_path} · ${s.headings}</div>
         <div class="src-snip">${s.snippet}</div>
       </div>`],
@@ -1891,23 +1895,30 @@ function renderSources(bubble, src){
       <div class="src-card">
         <div class="src-ent-line"><span class="src-dot">●</span><span class="src-name">${s.name}</span><span class="tag tag-info tag-mono">${s.type}</span></div>
         <div class="src-desc">${s.desc}</div>
+        <button class="link-btn" onclick="jumpToSrcChunk(this, ${s.schunk})">来源 chunk ↗</button>
         <button class="link-btn" onclick="toast('跳转知识图谱视图定位实体')">在图谱中查看 →</button>
       </div>`],
     ['relationships', 'Relations', s=>`
       <div class="src-card">
         <div class="src-edge-line"><span class="src-dot">●</span><span class="src-arrow-line">──● ${s.src} → ${s.tgt}</span><span class="src-kw">${s.keywords}</span></div>
         <div class="src-desc">${s.desc}</div>
+        <button class="link-btn" onclick="jumpToSrcChunk(this, ${s.schunk})">来源 chunk ↗</button>
         <button class="link-btn" onclick="toast('跳转知识图谱视图定位关系')">在图谱中查看 →</button>
       </div>`],
   ];
   let body = '';
+  const counts = {};
   groups.forEach(([key, label, card])=>{
     const items = src[key] || [];
     if(!items.length) return;
+    counts[key] = items.length;
     body += `<div class="src-glabel">${label} (${items.length})</div>` + items.map(card).join('');
   });
+  const docs = new Set((src.chunks || []).map(c=>c.file_path)).size;
+  const summary =
+    `<span class="src-summary">· 文档 ${docs} · 实体 ${counts.entities || 0} · 关系 ${counts.relationships || 0}</span>`;
   panel.innerHTML =
-    `<div class="src-head" onclick="toggleSrcPanel(this)"><span class="src-title">依据来源</span><span class="src-arrow">▾</span></div>` +
+    `<div class="src-head" onclick="toggleSrcPanel(this)"><span class="src-title">依据来源</span>${summary}<span class="src-arrow">▾</span></div>` +
     `<div class="src-body">${body}</div>`;
   bubble.appendChild(panel);
 }
@@ -1917,6 +1928,17 @@ function toggleSrcPanel(head){
 function toggleSrcCard(card){
   // chunk 卡：点击行内展开完整片段，再点收起
   card.classList.toggle('open');
+}
+function jumpToSrcChunk(btn, si){
+  // 实体/关系卡「来源 chunk」：面板内定位对应 chunk 卡并展开（L2 回溯，动线不断）
+  const panel = btn.closest('.src-panel');
+  panel.classList.add('open'); // 确保面板展开
+  const target = panel.querySelector(`.src-card[data-si="${si}"]`);
+  if(!target){ toast('来源 chunk 不在本次引用集内'); return; }
+  target.classList.add('open'); // 展开完整片段
+  target.scrollIntoView({behavior:'smooth', block:'nearest'});
+  target.classList.remove('flash'); void target.offsetWidth; // 重触发闪烁动画
+  target.classList.add('flash');
 }
 
 /* ================= 知识图谱 ================= */
