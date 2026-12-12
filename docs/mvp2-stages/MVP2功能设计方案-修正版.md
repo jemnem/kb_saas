@@ -161,7 +161,7 @@ context 渲染中 chunks / entities / relationships 均为逐行 JSON（模型�
 
 ### 2.4 实现路径
 
-1. **冒烟先行**（关键风险验证）：`tests/check_annotation_smoke.py` —— 对 3-5 个典型问题实测自定义 prompt 下 `[cN]/[eN]/[rN]` 标注遵循率与序号对齐准确率；不达标（<90% 结论被标注）则主方案降级为"回配为主"，实现路径不变；
+1. **冒烟先行**（关键风险验证）：`tests/check_annotation_smoke.py` —— 对 3-5 个典型问题实测自定义 prompt 下 `[cN]/[eN]/[rN]` 标注遵循率与序号对齐准确率；不达标（<90% 结论被标注）则主方案降级为"回配为主"，实现路径不变。**已完成（2026-12-12，详见 [stage-1 实现记录](stage-1-溯源标注冒烟.md)）：遵循率 77~90% 波动未达硬标准、序号在界率 100%、对齐校验通过 → 判定回配为主、标注为增强，实现路径不变**；
 2. `query_service`：自定义 system_prompt 构造 + 标注解析器 + 回配兜底 + `annotations`/`references` 事件；
 3. 落库：assistant 消息附 annotations 快照（conversation_message 加 JSONB 列或独立列，migration 007 同批）；
 4. 前端：片段分段渲染 + 高亮 + 浮层 + 图谱跳转；
