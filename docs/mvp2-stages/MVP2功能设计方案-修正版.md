@@ -4,6 +4,8 @@
 >
 > **2026-12-12 三次修正（已同步到原型并验证）**：① 溯源交互从"整段高亮"改为**段末编号标记 + 点击弹溯源详情弹窗**；② 收藏交互定稿为**豆包式**（右上角「收藏」触发 → 每轮 checkbox 默认全选、支持全选/全反选 → 完成收藏以 Markdown 存入收藏夹，可编辑/改名/删除），并**移除「复制会话」**（与收藏职责重复，单条复制沿用 MVP1 已有实现）；③ 新增"回答配置放置位置评估"（见功能三末尾）。原型已全部实现并通过浏览器验证。
 >
+> **2026-12-12 四次修正：溯源收窄为引擎原生材料级**——放弃段末编号标记+[cN]标注+回配兜底的句级溯源（遵循率 77~90% 波动，详见 git 历史 stage-1 冒烟实现记录），改用 aquery_data 两段式查询的材料级溯源（引用展示块=答案依据块，引擎原生、零模型依赖）；功能二的标注方案移入 Backlog。
+>
 > **原型拆分（2026-12-12）**：MVP2 交互原型位于 [../prototypes/mvp2-prototype.html](../prototypes/mvp2-prototype.html)（含 MVP1 基线 + MVP2 功能）；纯 MVP1 原型回退为 [../prototypes/mvp1-prototype.html](../prototypes/mvp1-prototype.html)（git 版 stage7-prototype）。本方案后续改动同步目标为 mvp2-prototype.html。
 >
 > 引擎事实依据（1.5.8 已验证）：`aquery` 支持自定义 `system_prompt`（替换 rag_response 模板）；`aquery_data` 返回带序号的 chunks / entities / relationships / references；引用去重只认 file_path（chunk 级引用引擎原生不支持）。
@@ -104,7 +106,9 @@ CREATE INDEX idx_excerpt_user ON excerpt(tenant_id, user_id, kb_id, updated_at D
 
 ## 功能二：回答片段级溯源（chunk 精准定位 + entity/edge 探索）
 
-### 2.1 方案：生成期标注为主，相似度回配兜底
+> 本节句级标注方案已收窄为引擎原生材料级溯源，现行设计见 [stage-1](stage-1-引擎原生溯源链路.md) 与 [stage-3](stage-3-前端溯源交互与配置面板.md)。
+
+### ~~2.1 方案：生成期标注为主，相似度回配兜底~~（已收窄，保留作 Backlog 依据）
 
 ```mermaid
 graph TB
@@ -126,7 +130,7 @@ context 渲染中 chunks / entities / relationships 均为逐行 JSON（模型�
 
 **entity/edge 溯源可行性结论：可行**。`aquery_data` 返回 entities/relationships（含 entity_name/type/description/source_id/weight 等），mix 模式下图谱上下文同样进入 prompt 且逐行有序号 → 同一标注机制即可覆盖。点击实体/关系标注 → 打开知识图谱视图定位高亮（前端已有搜索定位能力可复用）。
 
-### 2.2 数据结构（SSE `annotations` 事件，取代 citations）
+### ~~2.2 数据结构（SSE `annotations` 事件，取代 citations）~~（已收窄，保留作 Backlog 依据）
 
 ```jsonc
 {
@@ -148,7 +152,7 @@ context 渲染中 chunks / entities / relationships 均为逐行 JSON（模型�
 }
 ```
 
-### 2.3 前端交互
+### ~~2.3 前端交互~~（已收窄，见 [stage-3](stage-3-前端溯源交互与配置面板.md)）
 
 | 场景 | 交互 |
 |---|---|
@@ -159,9 +163,9 @@ context 渲染中 chunks / entities / relationships 均为逐行 JSON（模型�
 
 **边界**：bypass / 缓存命中路径无 annotations（同前）；历史消息重放展示已落库的 annotations 快照（随消息落库）；流式中标记随所在段落完成即出现（不等 done）；标记编号为回答内顺序号，与 annotations 数组一一对应。
 
-### 2.4 实现路径
+### ~~2.4 实现路径~~（已收窄，保留作 Backlog 依据）
 
-1. **冒烟先行**（关键风险验证）：`tests/check_annotation_smoke.py` —— 对 3-5 个典型问题实测自定义 prompt 下 `[cN]/[eN]/[rN]` 标注遵循率与序号对齐准确率；不达标（<90% 结论被标注）则主方案降级为"回配为主"，实现路径不变。**已完成（2026-12-12，详见 [stage-1 实现记录](stage-1-溯源标注冒烟.md)）：遵循率 77~90% 波动未达硬标准、序号在界率 100%、对齐校验通过 → 判定回配为主、标注为增强，实现路径不变**；
+1. **冒烟先行**（关键风险验证）：`tests/check_annotation_smoke.py` —— 对 3-5 个典型问题实测自定义 prompt 下 `[cN]/[eN]/[rN]` 标注遵循率与序号对齐准确率；不达标（<90% 结论被标注）则主方案降级为"回配为主"，实现路径不变。**已完成（2026-12-12，详见 git 历史 stage-1 冒烟实现记录）：遵循率 77~90% 波动未达硬标准、序号在界率 100%、对齐校验通过 → 判定回配为主、标注为增强，实现路径不变**；
 2. `query_service`：自定义 system_prompt 构造 + 标注解析器 + 回配兜底 + `annotations`/`references` 事件；
 3. 落库：assistant 消息附 annotations 快照（conversation_message 加 JSONB 列或独立列，migration 007 同批）；
 4. 前端：片段分段渲染 + 高亮 + 浮层 + 图谱跳转；
@@ -227,22 +231,21 @@ context 渲染中 chunks / entities / relationships 均为逐行 JSON（模型�
 
 ## 实施阶段总览（一次一步，每步验收）
 
-> 详细任务拆分已按 MVP1 stage 文档方式输出到本目录，阶段编号对应：D0→[stage-1](stage-1-溯源标注冒烟.md)、D1→[stage-2](stage-2-摘录收藏全链路.md)、D2→[stage-3](stage-3-片段级溯源后端.md)、D3→[stage-4](stage-4-前端溯源交互与配置面板.md)、D4→[stage-5](stage-5-完整配置体系.md)、D5→[stage-6](stage-6-回归与走查.md)；[stage-0](stage-0-MVP2目标与范围总览.md) 为范围总览。
+> 详细任务拆分已按 MVP1 stage 文档方式输出到本目录，阶段编号对应：D1→[stage-1](stage-1-引擎原生溯源链路.md)、D2→[stage-2](stage-2-摘录收藏全链路.md)、D3→[stage-3](stage-3-前端溯源交互与配置面板.md)、D4→[stage-4](stage-4-完整配置体系.md)、D5→[stage-5](stage-5-回归与走查.md)；[stage-0](stage-0-MVP2目标与范围总览.md) 为范围总览。
 
 | 阶段 | 内容 | 关键产出 | 详细文档 |
 |---|---|---|---|
-| D0 | 溯源标注冒烟 | 遵循率实测报告，确定主/兜底权重 | [stage-1](stage-1-溯源标注冒烟.md) |
-| D1 | 摘录文档全链路 | migration 007 + excerpt 接口 + 每轮 checkbox 勾选 + 摘录视图 | [stage-2](stage-2-摘录收藏全链路.md) |
-| D2 | 片段级溯源 | 自定义 prompt + 解析/回配 + annotations 事件 + 落库快照 | [stage-3](stage-3-片段级溯源后端.md) |
-| D3 | 前端溯源交互 | 段末编号标记 + 溯源详情弹窗 + 图谱跳转/降级路径（配置面板按 3.5 方案 B 落地为抽屉） | [stage-4](stage-4-前端溯源交互与配置面板.md) |
-| D4 | 配置体系 | QueryIn 参数模型 + 两段式选项面板 + 契约测试 | [stage-5](stage-5-完整配置体系.md) |
-| D5 | 回归与走查 | 全链路手工走查 + pytest 全绿 | [stage-6](stage-6-回归与走查.md) |
+| D1 | 溯源链路：两段式查询 + citations 事件 + 落库快照 | aquery_data 检索 + keywords 预置流式生成 + citations JSONB 快照 | [stage-1](stage-1-引擎原生溯源链路.md) |
+| D2 | 摘录文档全链路 | migration 007 + excerpt 接口 + 每轮 checkbox 勾选 + 摘录视图 | [stage-2](stage-2-摘录收藏全链路.md) |
+| D3 | 前端溯源交互 | 回答末尾依据来源面板（chunk/实体/关系卡）+ 图谱跳转（配置面板按 3.5 方案 B 落地为抽屉） | [stage-3](stage-3-前端溯源交互与配置面板.md) |
+| D4 | 配置体系 | QueryIn 参数模型 + 两段式选项面板 + 契约测试 | [stage-4](stage-4-完整配置体系.md) |
+| D5 | 回归与走查 | 全链路手工走查 + pytest 全绿 | [stage-5](stage-5-回归与走查.md) |
 
 ## 主要风险
 
 | 风险 | 应对 |
 |---|---|
-| 模型标注遵循率不足（doubao-seed 对自定义 prompt 的 [cN] 遵循） | D0 冒烟先行；不达标切回配为主，标注为增强 |
+| 模型标注遵循率不足（doubao-seed 对自定义 prompt 的 [cN] 遵循） | 句级标注已收窄移入 Backlog（四次修正）；现行材料级溯源引擎原生，不依赖模型遵循 |
 | 标注使回答文本混入标记字符 | 解析后从正文剥离再渲染；落库存剥离后文本 + annotations 快照分离 |
 | 自定义 system_prompt 与引擎升级不兼容 | 锁版本 1.5.8；模板保留引擎槽位约定，升级时回归 |
 | 摘录与消息双份数据一致性 | 摘录是拷贝非引用，明确"删会话不影响摘录"为产品行为并写入文案 |

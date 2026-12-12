@@ -75,6 +75,7 @@
 | 配额 credits 化 | P1 | #6 | 用量明细表（user/kind/tokens/时间），token × 换算率 = credits 扣减；`llm_client` 已统计 token，只差上报 |
 | LLM trace 面板 | P1 | 主文档后续迭代 | 上线后第一件事：成本归因、prompt 复盘；数据独立表、管理后台只读展示 |
 | AI-Agent-Friendly P0 | P1 | 改造方向 | 公开 OpenAPI 规范 + llms.txt + 错误码规范化 |
+| 句级溯源（标注+回配） | P2 | 2026-12-12 收窄延后 | 段末编号标记 [cN]/[eN]/[rN] + 相似度回配；冒烟实测遵循率 77~90%、序号在界率 100%（机制可行，精度与稳定性权衡后延后）；依赖材料级溯源先上线 |
 | 跨库检索（多 KB 联合查询） | P2 | #4 | 用户明确提出多库联合查询时；聚合接口 = 并发多实例检索 → 融合重排 → 单流返回，成本与延迟显著上升 |
 | 召回质量评估体系（RAG eval） | P2 | #8 | 开始调 prompt/换模型时；标注集 + 批量检索命中率/RAGAS；产品化阶段工作，不塞 pytest |
 | MCP Server + PAT 鉴权 | P2 | Agent-Friendly P1 | Agent 接入需求出现时 |
