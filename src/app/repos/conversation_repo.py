@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-
 import asyncpg
 
 _HISTORY_LIMIT = 10  # 注入上下文的最近消息条数（5 轮问答）
@@ -18,19 +16,17 @@ async def save_message(
     session_id: str,
     role: str,
     content: str,
-    citations: dict | None = None,
 ) -> None:
     await pool.execute(
         """
-        INSERT INTO conversation_message (tenant_id, kb_id, session_id, role, content, citations)
-        VALUES ($1, $2, $3, $4, $5, $6)
+        INSERT INTO conversation_message (tenant_id, kb_id, session_id, role, content)
+        VALUES ($1, $2, $3, $4, $5)
         """,
         tenant_id,
         kb_id,
         session_id,
         role,
         content,
-        json.dumps(citations, ensure_ascii=False) if citations else None,
     )
 
 
@@ -107,7 +103,7 @@ async def list_messages(
     """单会话全量消息（时间正序），供前端恢复历史。"""
     return await pool.fetch(
         """
-        SELECT role, content, citations, created_at
+        SELECT role, content, created_at
         FROM conversation_message
         WHERE tenant_id = $1 AND kb_id = $2 AND session_id = $3
         ORDER BY created_at ASC

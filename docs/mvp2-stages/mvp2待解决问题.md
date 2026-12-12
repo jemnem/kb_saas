@@ -8,18 +8,18 @@
 
 **背景**：溯源作为 MVP2 功能二经历了三轮方案演进（面板堆叠 → 四级渐进展开 → 证据锚点+证据带+统一浮卡），交互方案的"层级深度"问题已解决，但功能本身的**价值判断**（用户是否真的需要材料级溯源）与**交互形态**仍未收敛，用户决定暂缓。
 
-**已实现并保留的资产**（重启时零重建成本）：
+**已沉淀的资产**（重启时按 stage-1 文档重建，实现路径已验证、无探索风险）：
 
 | 资产 | 位置 | 状态 |
 |---|---|---|
-| 后端溯源管线 | commit 841f8a4：两段式查询（aquery_data 检索 + keywords 复用）、SSE `citations` 事件、migration 007 citations JSONB 快照落库、历史回放 | ✅ 已实现、E2E 通过，保留；前端不消费即对用户无感知 |
-| Stage 1 冒烟结论 | [stage-1 实现记录](stage-1-引擎原生溯源链路.md)：序号在界率 100%、两段式零额外成本等引擎事实 | ✅ 已沉淀 |
+| Stage 1 冒烟结论 | [stage-1 实现记录](stage-1-引擎原生溯源链路.md)：序号在界率 100%、两段式零额外成本等引擎事实 | ✅ 已沉淀，重建的核心依据 |
+| 实现蓝本 | [stage-1 文档](stage-1-引擎原生溯源链路.md)：migration/服务层/SSE 事件/落库的完整任务拆分与踩坑记录 | ✅ 保留（曾实现于 commit 841f8a4，2026-12-12 rollback 已回退代码） |
 | 交互原型（第三版：锚点+证据带+统一浮卡） | [docs/prototypes/mvp2-prototype.html](../prototypes/mvp2-prototype.html)（主原型已实现完整交互）与 [docs/prototypes/mvp2-trace-ux-proposal.html](../prototypes/mvp2-trace-ux-proposal.html)（提案蓝本） | ✅ 保留，作为重启时的交互参考 |
 | 句级标注方案（段末标记+回配兜底） | 三轮实测数据与设计，见 git 历史与 stage-1 文档 | 归档，重启时可复用 |
 
 **重启时需要做的事**：
-1. 前端溯源交互（Stage 3 文档中标注暂缓的任务清单已完整保留，含实现要点与验证方式）；
-2. 后端小增强：`build_citations` 的 entities/relationships 补 `source_id` 字段（~10 行）；
-3. 重新评估：citations 落库快照是否保留（长期不用可考虑去掉 JSONB 列减轻消息行）。
+1. **重建后端管线**：migration（citations JSONB 列）+ query_service（retrieve_citations/build_citations + keywords 预置）+ query.py（SSE citations 事件 + 落库快照）——按 stage-1 文档实现，git 历史中 841f8a4 有完整可参考的实现代码；
+2. 前端溯源交互（Stage 3 文档中标注暂缓的任务清单已完整保留，含实现要点与验证方式）；
+3. 后端小增强：`build_citations` 的 entities/relationships 补 `source_id` 字段（~10 行）。
 
 **明确不做（重启时同样适用）**：句级标注作为主路径（遵循率不稳，只作未来增强）；在线文档阅读/页码跳转；docx 新格式解析。

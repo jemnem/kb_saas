@@ -1,15 +1,13 @@
 """查询路由：SSE 流式问答。
 
 SSE 事件约定（data 均为单行 JSON）：
-  meta      → {"session_id": "..."}          流的第一条事件，客户端凭它续会话
-  citations → {"citations": {...} | null}    材料级溯源（chunks/实体/关系），
-                                             null = 无检索数据（空库/缓存命中），前端隐藏来源面板
-  token     → {"content": "..."}             增量文本
-  done      → {"session_id": "..."}          正常结束
-  error     → {"message": "..."}             流中失败（HTTP 头已发出，只能用事件告知）
+  meta  → {"session_id": "..."}          流的第一条事件，客户端凭它续会话
+  token → {"content": "..."}             增量文本
+  done  → {"session_id": "..."}          正常结束
+  error → {"message": "..."}             流中失败（HTTP 头已发出，只能用事件告知）
 
-时序与落库：开流先发 meta → 存用户消息 → citations（检索完成即发）→ 流式转发
-→ finally 存 assistant（带 citations 快照；客户端断开也存已产出部分）。
+时序与落库：开流先发 meta，然后存用户消息 → 流式转发 → finally 存 assistant
+（客户端断开也存已产出部分，保证下一轮历史连贯）。错误路径发 error 事件。
 """
 
 from __future__ import annotations
@@ -84,17 +82,10 @@ async def query_kb(
             session_id=ctx.session_id, role="user", content=body.query,
         )
         answer_parts: list[str] = []
-        citations: dict | None = None
         try:
             rag = await registry.get(scope.workspace)
-            # 两段式第一段：检索（引用展示块 = 答案依据块，同一份检索喂给生成）
-            citations, hl, ll = await query_service.retrieve_citations(
-                rag, registry, scope.workspace, body.query
-            )
-            yield _sse("citations", {"citations": citations})
             async for token in query_service.stream_answer(
-                registry, rag, scope.workspace, body.query, ctx.history,
-                hl_keywords=hl, ll_keywords=ll,
+                registry, rag, scope.workspace, body.query, ctx.history
             ):
                 answer_parts.append(token)
                 yield _sse("token", {"content": token})
@@ -110,7 +101,7 @@ async def query_kb(
             await query_service.save_message(
                 get_pool(), tenant_id=scope.user.tenant_id, kb_id=scope.kb_id,
                 session_id=ctx.session_id, role="assistant",
-                content="".join(answer_parts), citations=citations,
+                content="".join(answer_parts),
             )
             yield _sse("done", {"session_id": ctx.session_id})
         except (asyncio.CancelledError, GeneratorExit):
@@ -121,7 +112,7 @@ async def query_kb(
                 await query_service.save_message(
                     get_pool(), tenant_id=scope.user.tenant_id, kb_id=scope.kb_id,
                     session_id=ctx.session_id, role="assistant",
-                    content="".join(answer_parts), citations=citations,
+                    content="".join(answer_parts),
                 )
                 logger.info(
                     "客户端断开，已保存部分回复",
@@ -135,7 +126,7 @@ async def query_kb(
                 await query_service.save_message(
                     get_pool(), tenant_id=scope.user.tenant_id, kb_id=scope.kb_id,
                     session_id=ctx.session_id, role="assistant",
-                    content="".join(answer_parts), citations=citations,
+                    content="".join(answer_parts),
                 )
             yield _sse("error", {"message": "查询处理失败，请稍后重试"})
 
@@ -181,14 +172,6 @@ async def get_session_messages(
         get_pool(), tenant_id=scope.user.tenant_id, kb_id=scope.kb_id, session_id=session_id
     )
     return [
-        {
-            "role": r["role"],
-            "content": r["content"],
-            "citations": (
-                json.loads(r["citations"])
-                if isinstance(r["citations"], str) else r["citations"]
-            ),
-            "created_at": r["created_at"],
-        }
+        {"role": r["role"], "content": r["content"], "created_at": r["created_at"]}
         for r in rows
     ]
