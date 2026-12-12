@@ -1,9 +1,11 @@
 # Stage 3 — 前端溯源交互 + 回答配置面板（D3）
 
+> **状态（2026-12-12）：溯源交互部分暂缓，本阶段仅实现「回答配置面板」**——溯源整体暂缓出 MVP2 范围（见 [mvp2待解决问题.md](mvp2待解决问题.md)），下方溯源任务清单**完整保留**作为重启时的实现蓝本，但不在本批实现。Stage 1 后端管线保留（citations 事件仍在 SSE 流中，前端不消费即可）。
+
 > 本文拆自《[MVP2功能设计方案-修正版.md](MVP2功能设计方案-修正版.md)》功能二（溯源已收窄为引擎原生材料级，前端交互以本文为准）与功能三 §3.5。本阶段为纯前端阶段（消费 [Stage 1](stage-1-引擎原生溯源链路.md) 的 citations 事件），上一阶段未过关不要进入本阶段。
 
 ### 阶段目标
-在 [Chat.vue](../../src/web/src/views/Chat.vue) 落地两类交互：① 材料级溯源——**回答末尾依据来源面板**（chunk / 实体 / 关系卡，可展开原文片段、跳图谱）；② 回答配置入口——按 §3.5 **方案 B 定稿**（chat-head 常驻「⚙ 回答设置」按钮 + 右侧抽屉）。
+在 [Chat.vue](../../src/web/src/views/Chat.vue) 落地两类交互：① 材料级溯源——**证据锚点 + 证据带 + 统一浮卡**（第三版定稿，**暂缓实现**，任务清单见下）；② 回答配置入口——按 §3.5 **方案 B 定稿**（chat-head 常驻「⚙ 回答设置」按钮 + 右侧抽屉，**本批实现**）。
 
 ### 前置知识
 - SSE `citations` 事件结构（Stage 1 已定义）：`chunks[]`（chunk_id/file_path/headings/snippet）+ `entities[]`（entity_name/entity_type/description/source_id）+ `relationships[]`（src/tgt/keywords/description）。

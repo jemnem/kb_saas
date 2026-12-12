@@ -11,7 +11,7 @@
 - 服务端回读消息整合 Markdown，**以服务端回读为准，防前端篡改**。
 
 ### 🔧 具体任务
-1. **migration 007_excerpt.sql**（建表见修正版方案 §1.2，索引 `idx_excerpt_user(tenant_id, user_id, kb_id, updated_at DESC)`）；
+1. **migration 008_excerpt.sql**（建表见修正版方案 §1.2，索引 `idx_excerpt_user(tenant_id, user_id, kb_id, updated_at DESC)`；编号注意：007 已被 Stage 1 溯源快照的 `007_citations.sql` 占用，摘录表顺延为 008）；
 2. **仓储层** `repos/excerpt_repo.py`：CRUD + 分页列表（一律带 `tenant_id + user_id` 过滤）；
 3. **路由层** `routers/excerpts.py`（服务层内联，无复杂业务规则不单开 service）：五个接口 + 边界校验（见下表）；
 4. **前端选择模式**：会话页右上角「收藏」按钮 → 收藏弹窗（列出当前会话全部一问一答轮次，checkbox 居左垂直居中，**默认全选**；全选/反选/单选；底部实时「已选 N 轮」，选中行高亮描边）；
@@ -34,7 +34,7 @@
 ### 需要实现的文件或模块
 | 文件 | 职责 |
 |---|---|
-| `migrations/007_excerpt.sql` | excerpt 表 + 索引 |
+| `migrations/008_excerpt.sql` | excerpt 表 + 索引（007 已被 citations 占用，顺延 008） |
 | `src/app/repos/excerpt_repo.py` | 摘录表访问 |
 | `src/app/routers/excerpts.py` | 五组接口（服务逻辑内联） |
 | `src/web/src/api/`（新增 excerpt 模块） | 类型化请求封装 |
