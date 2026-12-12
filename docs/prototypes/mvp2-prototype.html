@@ -386,7 +386,7 @@ tr:hover td{background:rgba(230,241,233,.35)}
   line-height:1.6;resize:vertical;margin-top:10px;color:var(--ink);
 }
 
-/* ---------- MVP2R · 片段收藏 / 片段级溯源 / 完整配置 ---------- */
+/* ---------- MVP2R · 片段收藏 / 依据来源面板 / 完整配置 ---------- */
 .chat-main{position:relative}
 .msg{position:relative}
 .msg .bubble{white-space:pre-wrap}
@@ -442,26 +442,41 @@ tr:hover td{background:rgba(230,241,233,.35)}
 }
 .msg.ai:hover .msg-copy{display:inline-flex}
 .msg.ai .msg-copy:hover{color:var(--brand);border-color:var(--brand)}
-.ann-mark{
-  display:inline-flex;align-items:center;justify-content:center;
-  min-width:16px;height:16px;margin:0 2px;padding:0 4px;border-radius:8px;
-  background:var(--brand-soft);border:1px solid var(--brand-line);
-  color:var(--brand-deep);font-size:10px;font-family:var(--font-mono);
-  cursor:pointer;vertical-align:2px;user-select:none;transition:all .12s;
+/* ---------- MVP2R · 依据来源面板（引擎原生材料级溯源：chunk / 实体 / 关系边） ---------- */
+.src-panel{
+  margin-top:10px;border:1px solid var(--border);border-radius:8px;
+  background:var(--surface);overflow:hidden;animation:pop .15s ease-out;
 }
-.ann-mark:hover{background:var(--brand);color:#fff;border-color:var(--brand)}
-.ann-type{font-family:var(--font-mono);font-size:10px;color:var(--muted);margin-top:6px}
-.ann-pop{
-  position:fixed;right:28px;bottom:130px;width:360px;max-height:46vh;overflow:auto;z-index:150;
-  background:var(--surface);border:1px solid var(--brand-line);border-radius:10px;
-  box-shadow:0 12px 40px rgba(12,27,19,.25);animation:pop .15s ease-out;
+.src-head{
+  display:flex;align-items:center;gap:6px;padding:8px 12px;
+  cursor:pointer;user-select:none;
 }
-.ann-pop-head{
-  display:flex;justify-content:space-between;align-items:center;padding:10px 14px;
-  border-bottom:1px solid var(--border);font-weight:700;font-family:var(--font-display);font-size:13px;
+.src-title{font-size:12px;font-weight:700;font-family:var(--font-display);color:var(--brand-ink)}
+.src-arrow{font-size:10px;color:var(--muted);transition:transform .15s;display:inline-block}
+.src-panel.open .src-arrow{transform:rotate(180deg)}
+.src-body{display:flex;flex-direction:column;gap:8px;padding:2px 12px 10px}
+.src-panel:not(.open) .src-body{display:none}
+.src-glabel{font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:.5px}
+.src-card{
+  background:var(--paper);border:1px solid var(--border);border-radius:6px;
+  padding:8px 10px;font-size:12px;line-height:1.6;color:var(--ink);
 }
-#ann-pop-body{padding:10px 12px;display:flex;flex-direction:column;gap:8px}
-#ann-pop-body .ce-chunk{background:var(--paper)}
+.src-chunk-head{display:flex;align-items:center;gap:6px;font-weight:600;color:var(--brand-deep);font-size:12px;margin-bottom:4px}
+.src-snip{
+  font-size:12px;white-space:pre-wrap;cursor:pointer;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+}
+.src-card.open .src-snip{-webkit-line-clamp:unset}
+.src-ent-line{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:3px}
+.src-edge-line{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-bottom:3px}
+.src-dot{color:var(--brand);font-size:10px}
+.src-name{font-weight:600;color:var(--brand-deep);font-size:12.5px;font-family:var(--font-mono)}
+.src-arrow-line{font-family:var(--font-mono);font-size:12px;font-weight:600;color:var(--brand-deep)}
+.src-kw{
+  font-size:10px;padding:1px 6px;border-radius:4px;background:var(--brand-soft);
+  color:var(--brand-deep);border:1px solid var(--brand-line);font-family:var(--font-mono);
+}
+.src-desc{font-size:12px;color:var(--muted);margin:2px 0 6px}
 .ex-item{position:relative;padding:10px 40px 10px 12px;border-radius:8px;cursor:pointer;margin-bottom:2px;border:1px solid transparent}
 .ex-item:hover{background:var(--brand-soft)}
 .ex-title{font-size:13px;font-weight:500;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -889,12 +904,6 @@ tr:hover td{background:rgba(230,241,233,.35)}
 </div>
 
 <!-- 复制会话对话框（MVP2） -->
-<!-- 片段级溯源浮层（MVP2R） -->
-<div class="ann-pop" id="ann-pop" style="display:none">
-  <div class="ann-pop-head"><span>溯源详情</span><span class="gs-close" onclick="closeAnnPop()">×</span></div>
-  <div id="ann-pop-body"></div>
-</div>
-
 <!-- 收藏对话框（MVP2R 弹窗式：默认全选 + 全选/反选/单选/完成） -->
 <div class="dialog-mask" id="dlg-collect">
   <div class="dialog" style="width:560px">
@@ -1019,7 +1028,7 @@ tr:hover td{background:rgba(230,241,233,.35)}
   <button class="demo-btn" id="d-cache" onclick="toggleCacheHit()">问答 · 缓存命中（无引用）</button>
   <button class="demo-btn" onclick="simulate401()">模拟 401 → 自动刷新令牌</button>
   <button class="demo-btn" onclick="resetProto()">重置原型</button>
-  <div class="demo-note">MVP2R 第一阶段演示：① 点右上角「收藏」→ 弹窗全选/反选/单选问答轮次 →「完成收藏」直接落库（默认标题，无预览步骤）。② 收藏夹列表 hover 出现 ✎ 重命名（行内编辑，仅名称可改）/ ✕ 删除；点击条目打开只读详情（Markdown 渲染快照）。③ 不做分类/标签/批量/内容编辑。④ AI 回答 hover ⧉ 复制本条。⑤ 结论段末尾编号标记弹溯源详情；配置走顶栏「⚙ 回答设置」抽屉。⑥ 连续提问 3 次触发配额超限。</div>
+  <div class="demo-note">MVP2R 第一阶段演示：① 点右上角「收藏」→ 弹窗全选/反选/单选问答轮次 →「完成收藏」直接落库（默认标题，无预览步骤）。② 收藏夹列表 hover 出现 ✎ 重命名（行内编辑，仅名称可改）/ ✕ 删除；点击条目打开只读详情（Markdown 渲染快照）。③ 不做分类/标签/批量/内容编辑。④ AI 回答 hover ⧉ 复制本条。⑤ AI 回答末尾显示依据来源面板（chunk 可展开原文、实体/关系可跳图谱）；配置走顶栏「⚙ 回答设置」抽屉。⑥ 连续提问 3 次触发配额超限。</div>
 </div>
 
 <div class="anno" id="anno"></div>
@@ -1070,29 +1079,21 @@ const CANNED_CITES = [
      snippet:'限流器从进程内存迁到 PG 窗口表 rate_limit_window（migration 006），跨实例共享账本，扩容安全；被拒请求随事务回滚撤销计数，与配额语义一致。'},
   ]},
 ];
-/* MVP2R · 文档级兜底引用列表（片段级溯源路径的 references） */
-const CANNED_REFS = [
-  {ref:1, label:'架构设计-限流与配额.md'},
-  {ref:2, label:'stage-5-核心业务接口.md'},
-];
-/* MVP2R · 片段级溯源：回答分段 + 每段标注（chunks / entity / edge），拼接 = CANNED_ANSWER */
-const CANNED_SEGS = [
-  {text:"限流与配额都收口在 PostgreSQL，没有引入 Redis，数据全落一个库。分两条线：\n\n"},
-  {text:"① API 限流：基于 PG 窗口表实现固定窗口计数，query 与 upload 两类动作分别挂限流键，超限返回 429 并携带 Retry-After 响应头；",
-   ann:[{type:'chunk', id:'chunk-9f3a21', headings:'§2 API 限流',
-         snippet:'基于 PG 窗口表实现固定窗口计数，query 与 upload 两类动作分别挂限流键，超限返回 429 并携带 Retry-After 响应头。窗口翻转时顺带清理过期行，无需定时任务。'}]},
-  {text:"\n\n"},
-  {text:"② 日配额：按租户维度做 SUM 判定，聚合租户内所有成员的当日消耗；成员级别留痕，扣减与写入在同一个事务里完成，冲突时回滚，防止并发超卖。",
-   ann:[{type:'chunk', id:'chunk-71c08e', headings:'§3 日配额',
-         snippet:'按租户维度 SUM 判定当日消耗，成员级别留痕；扣减与写入在同一个事务里完成，冲突时回滚，防止并发超卖。'}]},
-  {text:"\n\n一句话总结："},
-  {text:"限流挡瞬时压力，配额约束每日总量，两者都在数据库层保证一致性。",
-   ann:[{type:'entity', name:'rate_limit_window', etype:'component',
-         desc:'限流窗口表：固定分钟窗口计数，租户维度隔离，UPSERT 自增；跨实例共享账本。',
-         src:'chunk-9f3a21'},
-        {type:'edge', src:'rate_limit_window', tgt:'quota_service', kw:'协同防护',
-         desc:'限流挡瞬时突发压力，配额约束每日总量，扣减与写入同一事务收口，防止并发超卖。'}]},
-];
+/* MVP2R · 引擎原生材料级溯源：依据来源面板静态演示数据（chunks / entities / relationships） */
+const CANNED_SOURCES = {
+  chunks: [
+    {file_path:'架构设计-限流与配额.md', headings:'§2 API 限流',
+     snippet:'基于 PG 窗口表实现固定窗口计数，每请求 UPSERT 自增，被拒请求随事务回滚撤销计数，无超卖。跨实例共享同一张账本表，云上自动扩容安全。窗口翻转顺带清理过期行，无需定时任务。'},
+  ],
+  entities: [
+    {name:'rate_limit_window', type:'component', desc:'限流窗口表：固定分钟窗口计数账本，键为租户 ID。'},
+    {name:'quota_service', type:'service', desc:'日配额判定：单事务 UPSERT 自增 + 租户 SUM 判定。'},
+  ],
+  relationships: [
+    {src:'rate_limit_window', tgt:'quota_service', keywords:'协同防护',
+     desc:'限流挡突发、配额控全天预算，两道闸门先限流后配额。'},
+  ],
+};
 
 /* MVP2 · 状态 */
 let sidePanel = 'chat', renamingId = null, cacheHit = false;
@@ -1319,7 +1320,7 @@ function initSessions(){
   sessions = [
     {id:1, title:'限流与配额是怎么实现的？', msgs:[
       {role:'user', text:'限流与配额是怎么实现的？'},
-      {role:'ai', text:CANNED_ANSWER, segs:CANNED_SEGS, cites:CANNED_REFS},
+      {role:'ai', text:CANNED_ANSWER, cites:CANNED_CITES, sources:CANNED_SOURCES},
     ]},
     {id:2, title:'上传同名文件会怎样？', msgs:[]},
   ];
@@ -1442,7 +1443,7 @@ function renderChat(){
   if(!s.msgs.length){
     box.innerHTML = `<div class="chat-empty">
       <div class="big">向「${(kbs.find(k=>k.id===currentKb)||{}).name||'知识库'}」提问</div>
-      <div>答案由知识库文档生成，结论句附片段级溯源标注，流式逐字返回。<br>试试：<span style="color:var(--brand);cursor:pointer" onclick="fillDemo()">限流与配额是怎么实现的？</span></div>
+      <div>答案由知识库文档生成，回答末尾附依据来源面板（chunk / 实体 / 关系），流式逐字返回。<br>试试：<span style="color:var(--brand);cursor:pointer" onclick="fillDemo()">限流与配额是怎么实现的？</span></div>
     </div>`;
   } else {
     box.innerHTML = '';
@@ -1469,70 +1470,45 @@ function appendMsg(m, animate, idx){
   } else {
     wrap.innerHTML = `<div class="who">KB</div><div class="bubble"><span class="txt"></span></div><span class="msg-copy" title="复制本条回答" onclick="copyMsg(this)">⧉</span>`;
     const bubble = wrap.querySelector('.bubble');
-    if(m.segs){
-      // 片段级溯源路径：分段渲染，每个标注段末尾挂编号标记，点击弹溯源详情
-      bubble.querySelector('.txt').remove();
-      let annSeq = 0;
-      m.segs.forEach(sg=>{
-        const el = document.createElement('span');
-        el.className = 'seg';
-        el.textContent = sg.text;
-        bubble.appendChild(el);
-        if(sg.ann){
-          annSeq++;
-          const mk = document.createElement('span');
-          mk.className = 'ann-mark';
-          mk.textContent = annSeq;
-          mk.title = '查看溯源详情';
-          mk.onclick = (ev)=>{ ev.stopPropagation(); openAnnPop(ev, sg.ann, annSeq); };
-          bubble.appendChild(mk);
-        }
+    const txt = wrap.querySelector('.txt');
+    txt.textContent = m.text;
+    if(m.truncated){
+      const note = document.createElement('div');
+      note.className = 'truncated-note';
+      note.textContent = '⏸ 已中断 · 仅保留已生成的部分（生成与推送尚未解耦，属 MVP1 已知问题）';
+      bubble.appendChild(note);
+    }
+    if(m.cites && m.cites.length){
+      // 文档级引用 chip + chunk 行内展开（与依据来源面板并存）
+      const c = document.createElement('div');
+      c.className = 'citations';
+      c.innerHTML = m.cites.map((x,ri)=>`
+        <span class="cite" onclick="toggleCiteExp(this,${ri})">
+          <b>[${x.ref}]</b> ${x.label}<span class="c-chunks">${x.chunks.length} chunks</span><span class="c-arrow">▾</span>
+        </span>`).join('');
+      bubble.appendChild(c);
+      m.cites.forEach((x,ri)=>{
+        const e = document.createElement('div');
+        e.className = 'cite-exp';
+        e.dataset.ri = ri;
+        e.style.display = 'none';
+        e.innerHTML = `<div class="ce-title">[${x.ref}] ${x.label} · 依据 ${x.chunks.length} 个文本块（chunk 级溯源）</div>` +
+          x.chunks.map(ch=>`
+            <div class="ce-chunk">
+              <div class="ce-head"><span class="ce-h">${ch.headings}</span><span class="ce-id">${ch.id}</span></div>
+              <div class="ce-snippet">${ch.snippet}</div>
+            </div>`).join('');
+        bubble.appendChild(e);
       });
-      if(m.cites && m.cites.length){
-        const c = document.createElement('div');
-        c.className = 'citations';
-        c.innerHTML = m.cites.map(x=>`<span class="cite"><b>[${x.ref}]</b> ${x.label}</span>`).join('');
-        bubble.appendChild(c);
-      }
-    } else {
-      const txt = wrap.querySelector('.txt');
-      txt.textContent = m.text;
-      if(m.truncated){
-        const note = document.createElement('div');
-        note.className = 'truncated-note';
-        note.textContent = '⏸ 已中断 · 仅保留已生成的部分（生成与推送尚未解耦，属 MVP1 已知问题）';
-        bubble.appendChild(note);
-      }
-      if(m.cites && m.cites.length){
-        // 降级路径：文档级引用 chip + chunk 展开
-        const c = document.createElement('div');
-        c.className = 'citations';
-        c.innerHTML = m.cites.map((x,ri)=>`
-          <span class="cite" onclick="toggleCiteExp(this,${ri})">
-            <b>[${x.ref}]</b> ${x.label}<span class="c-chunks">${x.chunks.length} chunks</span><span class="c-arrow">▾</span>
-          </span>`).join('');
-        bubble.appendChild(c);
-        m.cites.forEach((x,ri)=>{
-          const e = document.createElement('div');
-          e.className = 'cite-exp';
-          e.dataset.ri = ri;
-          e.style.display = 'none';
-          e.innerHTML = `<div class="ce-title">[${x.ref}] ${x.label} · 依据 ${x.chunks.length} 个文本块（chunk 级溯源）</div>` +
-            x.chunks.map(ch=>`
-              <div class="ce-chunk">
-                <div class="ce-head"><span class="ce-h">${ch.headings}</span><span class="ce-id">${ch.id}</span></div>
-                <div class="ce-snippet">${ch.snippet}</div>
-              </div>`).join('');
-          bubble.appendChild(e);
-        });
-      }
+    }
+    if(m.sources && !animate){
+      // 引擎原生材料级溯源：历史消息直接渲染依据来源面板；流式消息在流结束后渲染（见 finishStream）
+      renderSources(bubble, m.sources);
     }
     if(m.citesLive){
       const live = document.createElement('div');
       live.className = 'cite-live';
-      live.innerHTML = '<i></i> ' + (m.segs
-        ? '片段级标注已到达（SSE annotations 事件）· 正文生成中…'
-        : '引用已先于正文到达（SSE citations 事件）· 正文生成中…');
+      live.innerHTML = '<i></i> 引用已先于正文到达（SSE citations 事件）· 正文生成中…';
       bubble.appendChild(live);
     }
     if(m.note){
@@ -1595,8 +1571,8 @@ function sendMsg(){
   $('send-btn').disabled = true;
   $('stop-btn').style.display='inline-flex';
 
-  // MVP2R：决定溯源形态 —— 详述+检索路径=片段级编号标记；要点/简短/直答/缓存命中=文档级引用降级
-  const annMode = qo.mode !== 'bypass' && !cacheHit && qo.format === 'detail';
+  // MVP2R：引擎原生材料级溯源 —— 检索路径（详述/要点/简短）= 文档级引用 chips + 依据来源面板；直答/缓存命中无引用
+  const retrieved = qo.mode !== 'bypass' && !cacheHit;
   let answer = CANNED_ANSWER, cites = CANNED_CITES, note = null;
   if(qo.mode === 'bypass'){
     answer = CANNED_ANSWER_BYPASS; cites = [];
@@ -1612,10 +1588,9 @@ function sendMsg(){
   if(up) note = (note ? note + '；' : '') + '自定义要求已注入 prompt：' + up;
 
   const aiMsg = {role:'ai', text:'', cites:null, note:null, truncated:false};
-  if(annMode){ aiMsg.segs = CANNED_SEGS; aiMsg.cites = CANNED_REFS; }
-  else if(cites.length){ aiMsg.cites = cites; }
+  if(retrieved && cites.length){ aiMsg.cites = cites; aiMsg.sources = CANNED_SOURCES; }
   if(note) aiMsg.note = note;
-  aiMsg.citesLive = annMode || cites.length > 0;
+  aiMsg.citesLive = retrieved && cites.length > 0;
 
   setTimeout(()=>{
     think.remove();
@@ -1623,30 +1598,19 @@ function sendMsg(){
     const cursor = document.createElement('span'); cursor.className='cursor';
     wrap.querySelector('.bubble').appendChild(cursor);
     const txtEl = wrap.querySelector('.txt');
-    const segSpans = annMode ? Array.from(wrap.querySelectorAll('.bubble > .seg')) : null;
-    if(annMode) segSpans.forEach(sp=>{ sp.textContent = ''; });
-    let i = 0, si = 0, ci = 0;
+    let i = 0;
     streamTimer = setInterval(()=>{
       if(!streaming){ clearInterval(streamTimer); return; }
-      if(annMode){
-        const seg = CANNED_SEGS[si];
-        segSpans[si].textContent += seg.text[ci];
-        aiMsg.text += seg.text[ci]; ci++;
-        if(ci >= seg.text.length){ si++; ci = 0; }
-        $('chat-msgs').scrollTop = $('chat-msgs').scrollHeight;
-        if(si >= CANNED_SEGS.length) finishStream(wrap, aiMsg, annMode, askCount);
-        return;
-      }
       const step = 1 + (Math.random()<0.3 ? 2 : 0);
       aiMsg.text += answer.slice(i, i+step);
       i += step;
       txtEl.textContent = aiMsg.text;
       $('chat-msgs').scrollTop = $('chat-msgs').scrollHeight;
-      if(i >= answer.length) finishStream(wrap, aiMsg, false, askCount);
+      if(i >= answer.length) finishStream(wrap, aiMsg, askCount);
     }, 34);
   }, 900);
 }
-function finishStream(wrap, aiMsg, ann, askN){
+function finishStream(wrap, aiMsg, askN){
   clearInterval(streamTimer);
   const cur = wrap.querySelector('.cursor'); if(cur) cur.remove();
   const live = wrap.querySelector('.cite-live'); if(live) live.remove();
@@ -1654,8 +1618,13 @@ function finishStream(wrap, aiMsg, ann, askN){
   streaming = false;
   $('send-btn').disabled = false;
   $('stop-btn').style.display = 'none';
-  if(ann && askN === 1) showAnno('<b>片段级溯源。</b>每个结论段末尾挂编号标记，点击标记弹出溯源详情弹窗（chunk / 实体 / 关系卡片），实体卡可跳转图谱定位；文档级引用列在下方兜底。');
-  if(!ann && askN === 1) showAnno('<b>降级路径。</b>要点 / 简短 / 直答 / 缓存命中场景无片段标注，退化为文档级引用 chip（可展开 chunk 片段）。');
+  if(aiMsg.sources){
+    // 流结束（done）后才渲染依据来源面板；流式进行中不渲染
+    renderSources(wrap.querySelector('.bubble'), aiMsg.sources);
+    if(askN === 1) showAnno('<b>依据来源面板。</b>回答结束后在气泡末尾展示本次检索依据：chunk 卡点击可展开原文片段，实体 / 关系边卡可跳转知识图谱定位。');
+  } else if(askN === 1){
+    showAnno('<b>降级路径。</b>直答 / 缓存命中场景无检索结果，无文档级引用也无依据来源面板。');
+  }
   if(askN === 3) showAnno('<b>已经连续提问 3 次。</b>再提问一次将演示配额超限：后端返回 ERR_QUOTA_EXCEEDED，前端映射为友好文案。');
 }
 function stopStream(){
@@ -1722,7 +1691,7 @@ function resetProto(){
   quotaUsed = 2; askCount = 0; streaming = false;
   if(streamTimer) clearInterval(streamTimer);
   sidePanel = 'chat'; renamingId = null; cacheHit = false;
-  collectSel = []; exRenamingId = null; closeAnnPop();
+  collectSel = []; exRenamingId = null;
   $('sf-chat').classList.add('on'); $('sf-excerpt').classList.remove('on');
   $('d-cache').classList.remove('on');
   excerpts = [
@@ -1908,35 +1877,47 @@ function renderMdLite(md){
   return html.join('');
 }
 
-/* ================= MVP2R · 片段级溯源浮层 ================= */
-function openAnnPop(ev, sources, n){
-  const body = $('ann-pop-body');
-  document.querySelector('.ann-pop-head span').textContent = '溯源详情 · 标记 ' + n;
-  body.innerHTML = sources.map(sc=>{
-    if(sc.type==='chunk') return `
-      <div class="ce-chunk">
-        <div class="ann-type">chunk · 文本块</div>
-        <div class="ce-head"><span class="ce-h">${sc.headings}</span><span class="ce-id">${sc.id}</span></div>
-        <div class="ce-snippet">${sc.snippet}</div>
-      </div>`;
-    if(sc.type==='entity') return `
-      <div class="ce-chunk">
-        <div class="ann-type">entity · 知识图谱实体</div>
-        <div class="ce-head"><span class="ce-h">${sc.name}</span><span class="ce-id">${sc.etype}</span></div>
-        <div class="ce-snippet">${sc.desc}</div>
-        <button class="link-btn" onclick="jumpToGraph('api-limit');closeAnnPop()">在图谱中查看 →</button>
-      </div>`;
-    return `
-      <div class="ce-chunk">
-        <div class="ann-type">edge · 知识图谱关系边</div>
-        <div class="ce-head"><span class="ce-h">${sc.src} → ${sc.tgt}</span><span class="ce-id">${sc.kw}</span></div>
-        <div class="ce-snippet">${sc.desc}</div>
-        <button class="link-btn" onclick="jumpToGraph('api-limit');closeAnnPop()">在图谱中查看 →</button>
-      </div>`;
-  }).join('');
-  $('ann-pop').style.display = 'block';
+/* ================= MVP2R · 依据来源面板（引擎原生材料级溯源） ================= */
+function renderSources(bubble, src){
+  const panel = document.createElement('div');
+  panel.className = 'src-panel open'; // 默认展开，可点击标题行收起
+  const groups = [
+    ['chunks', 'Chunks', s=>`
+      <div class="src-card" onclick="toggleSrcCard(this)">
+        <div class="src-chunk-head">📄 ${s.file_path} · ${s.headings}</div>
+        <div class="src-snip">${s.snippet}</div>
+      </div>`],
+    ['entities', 'Entities', s=>`
+      <div class="src-card">
+        <div class="src-ent-line"><span class="src-dot">●</span><span class="src-name">${s.name}</span><span class="tag tag-info tag-mono">${s.type}</span></div>
+        <div class="src-desc">${s.desc}</div>
+        <button class="link-btn" onclick="toast('跳转知识图谱视图定位实体')">在图谱中查看 →</button>
+      </div>`],
+    ['relationships', 'Relations', s=>`
+      <div class="src-card">
+        <div class="src-edge-line"><span class="src-dot">●</span><span class="src-arrow-line">──● ${s.src} → ${s.tgt}</span><span class="src-kw">${s.keywords}</span></div>
+        <div class="src-desc">${s.desc}</div>
+        <button class="link-btn" onclick="toast('跳转知识图谱视图定位关系')">在图谱中查看 →</button>
+      </div>`],
+  ];
+  let body = '';
+  groups.forEach(([key, label, card])=>{
+    const items = src[key] || [];
+    if(!items.length) return;
+    body += `<div class="src-glabel">${label} (${items.length})</div>` + items.map(card).join('');
+  });
+  panel.innerHTML =
+    `<div class="src-head" onclick="toggleSrcPanel(this)"><span class="src-title">依据来源</span><span class="src-arrow">▾</span></div>` +
+    `<div class="src-body">${body}</div>`;
+  bubble.appendChild(panel);
 }
-function closeAnnPop(){ $('ann-pop').style.display = 'none'; }
+function toggleSrcPanel(head){
+  head.closest('.src-panel').classList.toggle('open');
+}
+function toggleSrcCard(card){
+  // chunk 卡：点击行内展开完整片段，再点收起
+  card.classList.toggle('open');
+}
 
 /* ================= 知识图谱 ================= */
 const GTYPES = {
