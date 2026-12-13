@@ -4,7 +4,7 @@
  * 布局与视觉对照原型「文档管理」页；表格列按后端实际契约裁剪（无文件大小与进度百分比）。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { documentsApi, type DocListItem, type DocStatusOut, type PipelineOut } from '../api/documents'
 import { kbApi } from '../api/kb'
 import { useUiStore } from '../stores/ui'
@@ -16,7 +16,6 @@ const MAX_FILE_SIZE = 10 * 1024 * 1024 // 与后端内存上限一致
 const POLL_INTERVAL = 2000
 
 const route = useRoute()
-const router = useRouter()
 const ui = useUiStore()
 const kbId = String(route.params.kbId)
 
@@ -45,7 +44,10 @@ function fileName(doc: DocListItem): string {
 
 function fmtTime(iso: string): string {
   const d = new Date(iso)
-  return isNaN(d.getTime()) ? iso : d.toLocaleString('zh-CN', { hour12: false })
+  // 分钟粒度：列宽内完整显示（秒数对文档列表无信息量）
+  return isNaN(d.getTime())
+    ? iso
+    : d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
 }
 
 // ---------- 知识库上下文（直接刷新 URL 进入时兜底） ----------
@@ -196,8 +198,49 @@ async function submitDelete() {
   }
 }
 
-function goChat() {
-  router.push(`/kb/${kbId}/chat`)
+// ---------- 编辑（显示名 + 描述，业务层元数据，不动引擎） ----------
+const editOpen = ref(false)
+const editSaving = ref(false)
+const editTarget = ref<DocListItem | null>(null)
+const editName = ref('')
+const editDesc = ref('')
+
+function openEdit(doc: DocListItem) {
+  editTarget.value = doc
+  editName.value = doc.display_name ?? ''
+  editDesc.value = doc.description ?? ''
+  editOpen.value = true
+}
+
+async function submitEdit() {
+  const doc = editTarget.value
+  if (!doc) return
+  const name = editName.value.trim()
+  const desc = editDesc.value.trim()
+  if (name.length > 200) {
+    toast('显示名称不能超过 200 字符', 'err')
+    return
+  }
+  if (desc.length > 500) {
+    toast('描述不能超过 500 字符', 'err')
+    return
+  }
+  editSaving.value = true
+  try {
+    const out = await documentsApi.patchMeta(kbId, doc.id, {
+      display_name: name === '' ? null : name,
+      description: desc === '' ? null : desc,
+    })
+    // 列表项是同一对象引用，直接改即可（响应式）
+    doc.display_name = out.display_name
+    doc.description = out.description
+    editOpen.value = false
+    toast('文档信息已更新')
+  } catch (err) {
+    toast(friendlyMessage(err), 'err')
+  } finally {
+    editSaving.value = false
+  }
 }
 
 // ---------- 详情弹窗（状态事实 + processing 时轮询引擎动态） ----------
@@ -346,11 +389,12 @@ function progressText(doc: DocListItem): string {
     <!-- 骨架屏 -->
     <table v-if="loading">
       <thead>
-        <tr><th style="width: 36%">文件名</th><th style="width: 14%">状态</th><th style="width: 24%">解析进度</th><th style="width: 14%">上传时间</th><th style="width: 12%; text-align: right">操作</th></tr>
+        <tr><th style="width: 28%">显示名称</th><th style="width: 18%">描述</th><th style="width: 10%">状态</th><th style="width: 18%">解析进度</th><th style="width: 16%">上传时间</th><th style="width: 10%; text-align: right">操作</th></tr>
       </thead>
       <tbody>
         <tr v-for="i in 3" :key="i">
           <td><div class="sk sk-doc"></div></td>
+          <td><div class="sk sk-line2"></div></td>
           <td><div class="sk sk-tag"></div></td>
           <td><div class="sk sk-line2"></div></td>
           <td><div class="sk sk-time"></div></td>
@@ -380,15 +424,22 @@ function progressText(doc: DocListItem): string {
     <!-- 列表 -->
     <table v-else>
       <thead>
-        <tr><th style="width: 36%">文件名</th><th style="width: 14%">状态</th><th style="width: 24%">解析进度</th><th style="width: 14%">上传时间</th><th style="width: 12%; text-align: right">操作</th></tr>
+        <tr><th style="width: 28%">显示名称</th><th style="width: 18%">描述</th><th style="width: 10%">状态</th><th style="width: 18%">解析进度</th><th style="width: 16%">上传时间</th><th style="width: 10%; text-align: right">操作</th></tr>
       </thead>
       <tbody>
         <tr v-for="doc in docs" :key="doc.id" class="doc-row" @click="openDetail(doc)">
           <td>
             <span class="doc-name">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6z" /><path d="M14 3v6h6" /></svg>
-              {{ fileName(doc) }}
+              <span v-if="doc.display_name" class="dn-val">{{ doc.display_name }}</span>
+              <span v-else class="dn-empty">—</span>
             </span>
+            <!-- 文件名称为引擎锁定的只读信息，作显示名称的副行 -->
+            <div class="doc-file-line">{{ fileName(doc) }}</div>
+          </td>
+          <td class="cell-desc">
+            <span v-if="doc.description">{{ doc.description }}</span>
+            <span v-else class="dn-empty">—</span>
           </td>
           <td><span class="tag" :class="statusMeta(doc.status).tag">{{ statusMeta(doc.status).text }}</span></td>
           <td>
@@ -414,7 +465,7 @@ function progressText(doc: DocListItem): string {
                 <button class="link-btn danger" @click.stop="askDelete(doc)">删除</button>
               </template>
               <template v-else-if="doc.status === 'processed'">
-                <button class="link-btn" @click.stop="goChat">提问</button>
+                <button class="link-btn" @click.stop="openEdit(doc)">编辑</button>
                 <button class="link-btn danger" @click.stop="askDelete(doc)">删除</button>
               </template>
               <template v-else>
@@ -449,9 +500,13 @@ function progressText(doc: DocListItem): string {
       <div class="detail-name">
         <span class="doc-name">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6z" /><path d="M14 3v6h6" /></svg>
-          {{ fileName(detailDoc) }}
+          {{ detailDoc.display_name || fileName(detailDoc) }}
         </span>
         <span class="tag" :class="statusMeta(detailDoc.status).tag">{{ statusMeta(detailDoc.status).text }}</span>
+      </div>
+      <div class="detail-desc-line">
+        <span v-if="detailDoc.display_name" class="doc-orig">文件名称：{{ fileName(detailDoc) }}</span>
+        <span v-if="detailDoc.description" class="doc-desc">描述：{{ detailDoc.description }}</span>
       </div>
       <dl class="detail-grid">
         <dt>字符数</dt><dd>{{ detailData?.content_length != null ? detailData.content_length.toLocaleString() : '—' }}</dd>
@@ -494,6 +549,40 @@ function progressText(doc: DocListItem): string {
     </div>
     <template #foot>
       <button class="btn btn-plain" @click="closeDetail">关 闭</button>
+    </template>
+  </AppDialog>
+
+  <!-- 编辑显示名/描述 -->
+  <AppDialog :open="editOpen" title="编辑文档信息" @close="editOpen = false">
+    <div v-if="editTarget" class="meta-form">
+      <label class="mf-label">文件名称（不可修改）</label>
+      <input class="mf-input" :value="fileName(editTarget)" disabled />
+      <label class="mf-label" for="mf-name">显示名称</label>
+      <input
+        id="mf-name"
+        v-model="editName"
+        class="mf-input"
+        maxlength="200"
+        placeholder="留空 = 恢复显示原文件名"
+      />
+      <label class="mf-label" for="mf-desc">描述</label>
+      <textarea
+        id="mf-desc"
+        v-model="editDesc"
+        class="mf-input mf-textarea"
+        rows="3"
+        maxlength="500"
+        placeholder="给这份文档加一句备注，方便日后识别（可选）"
+      ></textarea>
+      <div class="mf-hint">
+        仅显示名称与描述可编辑；文件名称由引擎锁定（doc_id 基于文件名哈希，改名需删除重传），不影响检索与解析。
+      </div>
+    </div>
+    <template #foot>
+      <button class="btn btn-plain" :disabled="editSaving" @click="editOpen = false">取消</button>
+      <button class="btn btn-primary" :disabled="editSaving" @click="submitEdit">
+        {{ editSaving ? '保存中…' : '保存' }}
+      </button>
     </template>
   </AppDialog>
 </template>

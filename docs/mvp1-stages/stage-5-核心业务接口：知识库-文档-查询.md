@@ -81,6 +81,21 @@
 
 ## 实现记录（2026-12-09 完成）
 
+### 增量：文档显示名/描述（doc_meta，2026-12-13）
+
+前端文档管理「提问」按钮改为「编辑」（用户反馈：提问无必要，编辑文档信息才有用）。方案 B「业务层显示名」落地：
+- **migration 008_doc_meta**：`doc_meta(kb_id, doc_id)` 主键，display_name VARCHAR(200) / description VARCHAR(500)，kb 删除外键级联；
+- **PATCH /kb/{kb_id}/documents/{doc_id}/meta**：部分更新（model_fields_set 组装 patch，显式 null/空白串 = 清除），走 tenant_workspace 多租户防线 + 引擎内存在性校验（404 与越权不可区分）；
+- **列表合并**：list_documents 增 pool/kb_id 参数，doc_meta 批量查合并 display_name/description，meta 缺失回落引擎原文件名；
+- **删除同步**：delete_document 成功分支清 doc_meta（重传同名文件 doc_id 相同，不继承旧名）。
+
+**设计要点（方案对比）**：引擎 doc_id = mdhash(文件名) 不可改名——真改名需删+重传（重解析烧钱、图谱引用清空、配额消耗），故改名/描述只存业务层做展示覆盖，零重解析即时生效。已知副作用（UI 文案交代）：引擎内仍记原文件名（同名上传仍判重、详情摘要显示原名）、描述不参与检索、删除即清 meta（失败重试先删后传会丢显示名，属预期）。
+测试：tests/integration/test_doc_meta.py 5 例（全周期/404/校验 400+422/跨租户 403/删除清理），入队只写状态行零 LLM 成本，pytest 全量 31/31。
+
+**二次定稿（2026-12-13 用户拍板）**：①文档管理列表定稿为 **6 列：显示名称（下挂文件名称灰色 mono 副行）/描述/状态/解析进度/上传时间/操作**——文件名称是引擎锁定的只读信息，不作独立列；②编辑弹窗文件名称为**只读字段**（引擎锁定说明：doc_id=mdhash(文件名)，改名需删+重传）；③**回答引用保持文件名称不动**（用户决策，推翻此前"引用标签用显示名"的讨论——引用指向引擎事实，名称维持引擎原文件名，溯源重启时同样用文件名称）。mvp2-prototype.html 已同步。
+
+**渲染修复（同日，用户报告列表渲染问题）**：7 列挤压 + `.table-wrap` 原 `overflow:hidden` 导致窄/中视口下列被压成竖排字、操作列不可见。修复：`table-layout:fixed` + `min-width:860px` + `.table-wrap` 改 `overflow-x:auto` + `th white-space:nowrap`；单元格省略在 fixed 布局下直接生效（-webkit-line-clamp 在 table-cell 会破坏行高一致性，弃用）；上传时间降为分钟粒度（秒无信息量，列宽内完整显示）。教训：**多列表格必须配横向滚动兜底，纯 overflow:hidden 会静默吞列**。
+
 分 6 步实现并逐步验证，端到端闭环脚本 `tests/check_stage5_e2e.py`（注册→建库→上传 PDF→轮询→SSE 提问→删文档→再问确认答不出→删库）7 步全过，实测数据已清理。
 
 ### 新增模块

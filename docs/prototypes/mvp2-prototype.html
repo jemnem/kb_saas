@@ -654,6 +654,14 @@ tr:hover td{background:rgba(230,241,233,.35)}
 .a-body strong{color:var(--brand-deep)}
 .a-body blockquote{border-left:3px solid var(--brand-line);padding:1px 0 1px 10px;color:var(--muted);font-size:12.5px;margin:8px 0}
 .a-body ul,.a-body ol{padding-left:1.4em;margin:6px 0}
+/* 文档显示名/描述（doc_meta 编辑） */
+.doc-file-line{margin-top:3px;padding-left:23px;font-family:var(--font-mono);font-size:11px;color:var(--muted);opacity:.8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.doc-orig{font-size:11px;color:var(--muted);opacity:.75}
+.doc-desc{font-size:11.5px;color:var(--muted);line-height:1.5}
+/* 表格：多列窄容器横向滚动，不塌缩 */
+.table-wrap{overflow-x:auto}
+.table-wrap table{min-width:820px}
+.table-wrap th{white-space:nowrap}
 .vd-foot{padding:12px 20px;border-top:1px solid var(--border);background:rgba(255,253,247,.85)}
 .vd-foot .hint{font-size:11.5px;color:var(--muted);line-height:1.6}
 @media (max-width:860px){.vault-grid{grid-template-columns:1fr}.vault-list{border-right:none;border-bottom:1px solid var(--border)}}
@@ -781,7 +789,7 @@ tr:hover td{background:rgba(230,241,233,.35)}
       <div class="table-wrap">
         <table id="doc-table">
           <thead>
-            <tr><th style="width:34%">文件名</th><th style="width:14%">状态</th><th style="width:20%">解析进度</th><th style="width:14%">大小</th><th style="width:12%">上传时间</th><th style="width:10%;text-align:right">操作</th></tr>
+            <tr><th style="width:26%">显示名称</th><th style="width:14%">描述</th><th style="width:10%">状态</th><th style="width:16%">解析进度</th><th style="width:10%">大小</th><th style="width:12%">上传时间</th><th style="width:8%;text-align:right">操作</th></tr>
           </thead>
           <tbody id="doc-tbody"></tbody>
         </table>
@@ -944,6 +952,32 @@ tr:hover td{background:rgba(230,241,233,.35)}
     <div class="dialog-foot">
       <button class="btn btn-plain" onclick="closeDlg('dlg-upload')">取消</button>
       <button class="btn btn-primary" onclick="doUpload()">开始上传</button>
+    </div>
+  </div>
+</div>
+
+<!-- 编辑文档信息对话框（显示名 + 描述，业务层元数据） -->
+<div class="dialog-mask" id="dlg-doc-edit">
+  <div class="dialog">
+    <div class="dialog-head">编辑文档信息</div>
+    <div class="dialog-body">
+      <div class="field">
+        <label>文件名称（不可修改）</label>
+        <input class="input" id="de-file" disabled style="color:var(--muted);background:var(--brand-soft)">
+      </div>
+      <div class="field">
+        <label>显示名称</label>
+        <input class="input" id="de-name" maxlength="200" placeholder="留空 = 恢复显示原文件名">
+      </div>
+      <div class="field">
+        <label>描述</label>
+        <textarea class="input" id="de-desc" rows="3" maxlength="500" style="resize:vertical;min-height:64px" placeholder="给这份文档加一句备注，方便日后识别（可选）"></textarea>
+      </div>
+      <div class="upload-hint" style="margin-top:0">仅显示名称与描述可编辑；文件名称由引擎锁定（doc_id 基于文件名哈希），回答引用亦使用文件名称。</div>
+    </div>
+    <div class="dialog-foot">
+      <button class="btn btn-plain" onclick="closeDlg('dlg-doc-edit')">取消</button>
+      <button class="btn btn-primary" onclick="doDocEditSave()">保存</button>
     </div>
   </div>
 </div>
@@ -1138,12 +1172,12 @@ let kbs = [
   {id:3, name:'读书会笔记', desc:'共读《Designing Data-Intensive Applications》的章节笔记', docs:23, updated:'3 天前'},
 ];
 let docs = [
-  {id:1, name:'从0搭建SaaS系统-学习与搭建路径.md', status:'ready',   size:'42 KB', time:'10:21'},
-  {id:2, name:'stage-5-核心业务接口.md',            status:'ready',   size:'18 KB', time:'10:18'},
-  {id:3, name:'架构设计-限流与配额.md',              status:'ready',   size:'9 KB',  time:'10:12'},
-  {id:4, name:'Q3-产品评审纪要.md',                  status:'ready',   size:'6 KB',  time:'09:47'},
-  {id:5, name:'用户访谈记录-12月.md',                status:'parsing', progress:62,  size:'11 KB', time:'10:25'},
-  {id:6, name:'竞品分析-知识库赛道.pdf',             status:'queued',  size:'2.4 MB',time:'10:26'},
+  {id:1, name:'从0搭建SaaS系统-学习与搭建路径.md', displayName:'搭建路径总览', desc:'九阶段路线主文档，Stage 拆分索引', status:'ready',   size:'42 KB', time:'10:21'},
+  {id:2, name:'stage-5-核心业务接口.md',            displayName:'',                  desc:'知识库-文档-查询三组接口契约', status:'ready',   size:'18 KB', time:'10:18'},
+  {id:3, name:'架构设计-限流与配额.md',              displayName:'',                  desc:'', status:'ready',   size:'9 KB',  time:'10:12'},
+  {id:4, name:'Q3-产品评审纪要.md',                  displayName:'Q3 评审纪要（归档）', desc:'', status:'ready',   size:'6 KB',  time:'09:47'},
+  {id:5, name:'用户访谈记录-12月.md',                displayName:'',                  desc:'', status:'parsing', progress:62,  size:'11 KB', time:'10:25'},
+  {id:6, name:'竞品分析-知识库赛道.pdf',             displayName:'',                  desc:'', status:'queued',  size:'2.4 MB',time:'10:26'},
   {id:7, name:'损坏编码文件.xlsx',                   status:'failed',  err:'文件解析失败：编码无法识别', size:'780 KB', time:'10:05'},
 ];
 let quotaUsed = 2, quotaMax = 20, askCount = 0;
@@ -1315,10 +1349,11 @@ function renderDocs(){
     const actions = d.status==='failed'
       ? `<button class="link-btn" onclick="retryDoc(${d.id})">重试</button><button class="link-btn danger" onclick="askDel(${d.id})">删除</button>`
       : d.status==='ready'
-      ? `<button class="link-btn" onclick="go('chat')">提问</button><button class="link-btn danger" onclick="askDel(${d.id})">删除</button>`
+      ? `<button class="link-btn" onclick="openDocEdit(${d.id})">编辑</button><button class="link-btn danger" onclick="askDel(${d.id})">删除</button>`
       : `<button class="link-btn danger" onclick="askDel(${d.id})">删除</button>`;
     return `<tr>
-      <td><span class="doc-name"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6z"/><path d="M14 3v6h6"/></svg>${d.name}</span></td>
+      <td><span class="doc-name"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6z"/><path d="M14 3v6h6"/></svg><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${d.displayName||'<span style="color:var(--muted);opacity:.55">—</span>'}</span></span><div class="doc-file-line">${d.name}</div></td>
+      <td style="font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${d.desc||'<span style="opacity:.55">—</span>'}</td>
       <td><span class="tag ${s.tag}">${s.text}</span></td>
       <td>${prog}</td>
       <td style="font-family:var(--font-mono);font-size:12px">${d.size}</td>
@@ -1362,8 +1397,28 @@ function retryDoc(id){
   toast('已重新排队');
   setTimeout(()=>{ if(docs.includes(d)){ d.status='parsing'; d.progress=0; renderDocs(); tickDoc(d.id);} }, 1200);
 }
-function askDel(id){
-  delTarget=id; delType='doc';
+// 编辑文档信息（显示名 + 描述，业务层元数据；引擎内仍记原文件名）
+let editDocId = null;
+function openDocEdit(id){
+  const d = docs.find(x=>x.id===id); if(!d) return;
+  editDocId = id;
+  $('de-file').value = d.name;
+  $('de-name').value = d.displayName || '';
+  $('de-desc').value = d.desc || '';
+  $('dlg-doc-edit').classList.add('open');
+}
+function doDocEditSave(){
+  const d = docs.find(x=>x.id===editDocId); if(!d) return;
+  const name = $('de-name').value.trim();
+  if(name.length>200){ toast('显示名称不能超过 200 字符','err'); return; }
+  const desc = $('de-desc').value.trim();
+  if(desc.length>500){ toast('描述不能超过 500 字符','err'); return; }
+  d.displayName = name; d.desc = desc;
+  closeDlg('dlg-doc-edit');
+  renderDocs();
+  toast('文档信息已更新');
+}
+function askDel(id){  delTarget=id; delType='doc';
   $('del-body').textContent = '确定删除该文档吗？其已生成的向量与图谱数据将一并清除。';
   $('dlg-del').classList.add('open');
 }

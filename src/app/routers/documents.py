@@ -11,9 +11,11 @@
 
 from __future__ import annotations
 
+import asyncpg
+
 from fastapi import APIRouter, Depends, File, Response, UploadFile, status
 from lightrag.kg.shared_storage import get_namespace_data
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from app.auth.deps import TenantScope, tenant_workspace
 from app.config import settings
@@ -41,7 +43,25 @@ class DocListItem(BaseModel):
     id: str
     status: str
     file_path: str | None
+    display_name: str | None = None
+    description: str | None = None
     created_at: str
+    updated_at: str
+
+
+class DocMetaPatchIn(BaseModel):
+    """显示名/描述部分更新。字段未出现 = 保持现值；显式 null/空串 = 清除。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: str | None = None
+    description: str | None = None
+
+
+class DocMetaOut(BaseModel):
+    id: str
+    display_name: str | None
+    description: str | None
     updated_at: str
 
 
@@ -107,10 +127,38 @@ async def upload_document(
 async def list_documents(
     scope: TenantScope = Depends(tenant_workspace),
     registry: RagRegistry = Depends(get_registry),
+    pool: asyncpg.Pool = Depends(get_pool),
 ) -> list[DocListItem]:
-    """文档列表（引擎状态表直读，按创建时间倒序）。"""
-    rows = await doc_service.list_documents(registry, workspace=scope.workspace)
+    """文档列表（引擎状态表直读 + doc_meta 业务元数据合并，按创建时间倒序）。"""
+    rows = await doc_service.list_documents(
+        registry, pool, workspace=scope.workspace, kb_id=scope.kb_id
+    )
     return [DocListItem(**row) for row in rows]
+
+
+@router.patch("/{kb_id}/documents/{doc_id}/meta", response_model=DocMetaOut)
+async def patch_document_meta(
+    doc_id: str,
+    body: DocMetaPatchIn,
+    scope: TenantScope = Depends(tenant_workspace),
+    registry: RagRegistry = Depends(get_registry),
+    pool: asyncpg.Pool = Depends(get_pool),
+) -> DocMetaOut:
+    """更新文档显示名/描述（业务层元数据，不动引擎、不触发重解析）。"""
+    patch = {k: getattr(body, k) for k in body.model_fields_set}
+    result = await doc_service.patch_document_meta(
+        registry,
+        pool,
+        workspace=scope.workspace,
+        kb_id=scope.kb_id,
+        tenant_id=scope.user.tenant_id,
+        user_id=scope.user.id,
+        doc_id=doc_id,
+        patch=patch,
+    )
+    if result is None:
+        raise NotFoundError("文档不存在")
+    return DocMetaOut(**result)
 
 
 @router.get("/{kb_id}/documents/{doc_id}/status", response_model=DocStatusOut)
@@ -160,9 +208,9 @@ async def delete_document(
     scope: TenantScope = Depends(tenant_workspace),
     registry: RagRegistry = Depends(get_registry),
 ) -> None:
-    """删除文档：引擎同步清理 chunk/向量/图，共享实体按引用重建。"""
+    """删除文档：引擎同步清理 chunk/向量/图，共享实体按引用重建；doc_meta 一并清理。"""
     result = await doc_service.delete_document(
-        registry, get_pool(), workspace=scope.workspace, doc_id=doc_id
+        registry, get_pool(), workspace=scope.workspace, kb_id=scope.kb_id, doc_id=doc_id
     )
     if result is None:
         raise NotFoundError("文档不存在")

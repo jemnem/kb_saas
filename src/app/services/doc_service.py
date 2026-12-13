@@ -26,6 +26,7 @@ from lightrag.utils import compute_mdhash_id
 from app.errors import BadRequestError, ConflictError
 from app.logging import get_logger
 from app.rag_registry import RagRegistry
+from app.repos import doc_meta_repo
 
 logger = get_logger(__name__)
 
@@ -140,7 +141,12 @@ async def upload_document(
 
 
 async def delete_document(
-    registry: RagRegistry, pool: asyncpg.Pool, *, workspace: str, doc_id: str
+    registry: RagRegistry,
+    pool: asyncpg.Pool,
+    *,
+    workspace: str,
+    kb_id: str,
+    doc_id: str,
 ) -> dict | None:
     """删除文档编排：预检 → 引擎同步删除 → 结果分流 → 清 query 答案缓存。
 
@@ -180,6 +186,8 @@ async def delete_document(
         "DELETE FROM lightrag_llm_cache WHERE workspace=$1 AND cache_type='query'",
         workspace,
     )
+    # 同步清业务元数据：重传同名文件（doc_id 相同）不应继承旧显示名/描述
+    await doc_meta_repo.delete(pool, kb_id=kb_id, doc_id=doc_id)
     logger.info(
         "文档已删除",
         extra={"workspace": workspace, "doc_id": doc_id, "detail": result.message},
@@ -202,8 +210,14 @@ async def _process_in_background(
 # ---------- 列表 / 状态 ----------
 
 
-async def list_documents(registry: RagRegistry, *, workspace: str) -> list[dict]:
-    """列出该 workspace 全部文档（引擎状态表直读，按创建时间倒序）。"""
+async def list_documents(
+    registry: RagRegistry, pool: asyncpg.Pool, *, workspace: str, kb_id: str
+) -> list[dict]:
+    """列出该 workspace 全部文档（引擎状态表直读，按创建时间倒序）。
+
+    业务元数据（display_name/description）从 doc_meta 合并：meta 缺失时为
+    None，前端回落展示引擎原文件名——引擎是文档事实源，meta 只是展示覆盖。
+    """
     rag = await registry.get(workspace)
     page = await rag.doc_status.get_docs_by_statuses_page(
         list(DocStatus), limit=_LIST_PAGE_LIMIT
@@ -219,7 +233,71 @@ async def list_documents(registry: RagRegistry, *, workspace: str) -> list[dict]
         for rec in page.docs.values()
     ]
     rows.sort(key=lambda r: r["created_at"], reverse=True)
+    meta_map = await doc_meta_repo.get_map(
+        pool, kb_id=kb_id, doc_ids=[r["id"] for r in rows if r["id"]]
+    )
+    for r in rows:
+        m = meta_map.get(r["id"]) if r["id"] else None
+        r["display_name"] = m["display_name"] if m else None
+        r["description"] = m["description"] if m else None
     return rows
+
+
+async def patch_document_meta(
+    registry: RagRegistry,
+    pool: asyncpg.Pool,
+    *,
+    workspace: str,
+    kb_id: str,
+    tenant_id: str,
+    user_id: str,
+    doc_id: str,
+    patch: dict[str, object],
+) -> dict | None:
+    """更新文档显示名/描述（业务层元数据，不动引擎）。
+
+    patch 只含调用方显式提供的字段（router 按 model_fields_set 组装）；
+    值为 None 或空白串 = 清除该字段。doc 不存在返回 None（404）。
+    """
+    rag = await registry.get(workspace)
+    docs = await rag.aget_docs_by_ids([doc_id])
+    if doc_id not in docs:
+        return None
+
+    if "display_name" in patch:
+        v = patch["display_name"]
+        if v is not None and len(str(v).strip()) > 200:
+            raise BadRequestError("显示名称不能超过 200 字符")
+    if "description" in patch:
+        v = patch["description"]
+        if v is not None and len(str(v).strip()) > 500:
+            raise BadRequestError("描述不能超过 500 字符")
+
+    existing = await doc_meta_repo.get(pool, kb_id=kb_id, doc_id=doc_id)
+    new_name = existing["display_name"] if existing else None
+    new_desc = existing["description"] if existing else None
+    if "display_name" in patch:
+        v = patch["display_name"]
+        new_name = str(v).strip() if v is not None and str(v).strip() else None
+    if "description" in patch:
+        v = patch["description"]
+        new_desc = str(v).strip() if v is not None and str(v).strip() else None
+
+    row = await doc_meta_repo.upsert(
+        pool,
+        kb_id=kb_id,
+        doc_id=doc_id,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        display_name=new_name,
+        description=new_desc,
+    )
+    return {
+        "id": doc_id,
+        "display_name": row["display_name"],
+        "description": row["description"],
+        "updated_at": row["updated_at"].isoformat(),
+    }
 
 
 async def get_document_status(
