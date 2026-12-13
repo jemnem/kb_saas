@@ -56,4 +56,19 @@ pytest 集成测试全绿（五接口 + 422 / 越界 / 跨用户 404 / 上限断
 
 ## 实现记录
 
-> 完成后填写：实际迁移与接口实现差异、实测边界行为（422 / 404 / 越界 / 上限）、集成测试覆盖清单。
+> 2026-12-13 完成并验收通过：pytest 16/16（新增 tests/integration/test_excerpts.py 3 例：CRUD 全流程含分页、同租户跨用户 404、边界 4 项），主库 migration 007 已应用。
+
+### 实际实现与文档差异
+- **kb_id 外键加 `ON DELETE CASCADE`**（文档 schema 未写）：与 conversation_message 口径一致，否则删知识库会撞外键变 500。摘录随 kb 级联删除，"删会话不影响摘录"的解耦语义不受影响（解耦指 session 层）。
+- **轮数上限的落点**：`messages` 引用条数 ≤ 100（50 轮 × 一问一答两条）由 Pydantic `Field(max_length)` 在入口 422；内容 ≤ 100KB 在服务端回读整合后按 UTF-8 字节数判 400（提示拆分）——内容大小只有回读后才知道。
+- **消息定位**：引用按 `(session_id, msg_created_at)` 精确匹配回读，`seq` 仅用于排序与展示性溯源（`source_msg_refs` 存 `{msg_role, msg_created_at, seq}`）。任一引用落空 → 400"来源消息不存在或已变化"，防脏快照。
+- **默认标题**：`收藏 · {首条用户消息[:14]} · HH:mm`，会话标题取首条用户消息（与会话列表接口口径一致）。
+- **列表接口不带 content 正文**（只回 `content_chars`），100KB 级快照不整页拖回；详情接口才带全文。
+- **多会话引用**：API 允许 refs 跨 session，此时 `source_session_id` 置 NULL（原型只支持单会话收藏）。
+
+### 踩坑：schema_migrations 残留登记挡住 007
+- 溯源 rollback（commit 253d716）只删了 `007_citations.sql` 文件，主库 `schema_migrations` 里 name=007_citations.sql（id=7）的登记行还在；migrate.py 按数字 id 判重 → 007_excerpt 被误判"已应用"但表实际未建（excerpt 表 to_regclass 为 None）。
+- 处理：DELETE 残留登记行 → 重跑 migrate.py 正常应用。教训：**回退 migration 文件时必须同步清理主库登记行**，"删文件"不等于"删登记"。
+
+### 实测边界行为
+- 0 轮选中（空 messages）→ 422；PATCH 含 content → 422（`extra="forbid"` 入口拦截）；引用落空 → 400；内容超 100KB → 400（含"拆分"提示）；收藏达 100 条/用户 → 400（含"清理"提示）；同租户跨用户读/改/删他人摘录 → 全部 404。

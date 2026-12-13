@@ -39,16 +39,21 @@ export interface ChatHandlers {
 }
 
 export const chatApi = {
-  /** 发起流式问答；传上次会话的 sessionId 即续接多轮上下文 */
+  /**
+   * 发起流式问答；传上次会话的 sessionId 即续接多轮上下文。
+   * params：MVP2 问答配置字段（configPayload 的产物，只含用户改过的字段，
+   * 缺省为空对象——请求体与 MVP1 完全一致，缺省行为零漂移）。
+   */
   async stream(
     kbId: string,
     query: string,
     sessionId: string | null,
     handlers: ChatHandlers,
     signal?: AbortSignal,
+    params: Record<string, unknown> = {},
   ): Promise<void> {
     const resp = await requestRaw(`/kb/${kbId}/query`, {
-      body: { query, ...(sessionId ? { session_id: sessionId } : {}) },
+      body: { query, ...(sessionId ? { session_id: sessionId } : {}), ...params },
       signal,
     })
 

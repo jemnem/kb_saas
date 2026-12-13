@@ -5,6 +5,7 @@ import AppShell from '../components/AppShell.vue'
 import KbList from '../views/KbList.vue'
 import Documents from '../views/Documents.vue'
 import Chat from '../views/Chat.vue'
+import ExcerptVault from '../views/ExcerptVault.vue'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -17,6 +18,7 @@ const router = createRouter({
         { path: '', name: 'kbs', component: KbList },
         { path: 'kb/:kbId/documents', name: 'documents', component: Documents },
         { path: 'kb/:kbId/chat', name: 'chat', component: Chat },
+        { path: 'kb/:kbId/excerpts', name: 'vault', component: ExcerptVault },
       ],
     },
     { path: '/:pathMatch(.*)*', redirect: '/' },

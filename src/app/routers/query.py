@@ -15,10 +15,11 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from typing import Literal
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.auth.deps import TenantScope, tenant_workspace
 from app.database import get_pool
@@ -37,10 +38,80 @@ router = APIRouter(prefix="/kb", tags=["query"])
 
 _MAX_QUERY_LEN = 2000
 
+# 数值自定义范围（MVP2 UX v2：档位保留为快速选择，范围内任意整数放行，越界 422）
+_TOP_K_RANGE = (10, 200)
+_CHUNK_TOP_K_RANGE = (1, 50)
+_MAX_TOTAL_TOKENS_RANGE = (1000, 30000)
+_HISTORY_TURNS_RANGE = (0, 20)
+
 
 class QueryIn(BaseModel):
+    """问答请求体（MVP2 扩展为完整参数模型；UX v2 数值自定义）。
+
+    全部配置字段 Optional；None = 缺省维持现值（缺省全等回归的契约基础）。
+    数值型字段收「档位标识 | 范围内整数」两种形态（档位是快速选择，自定义
+    数值是兜底自由度），范围校验在此入口层做（越界 422）；枚举型字段
+    （mode/response_type）保持纯 Literal。用户配置仅作用单次请求。
+    """
+
     query: str = Field(min_length=1, max_length=_MAX_QUERY_LEN)
     session_id: str | None = Field(default=None, max_length=64)
+    # ---- 常用层（MVP2 §3.1）----
+    mode: Literal["mix", "global", "local", "hybrid", "naive", "bypass"] | None = None
+    response_type: (
+        Literal["Multiple Paragraphs", "Bullet Points", "Single Paragraph"] | None
+    ) = None
+    user_prompt: str | None = Field(default=None, max_length=500)
+    history_turns: int | None = None
+    # ---- 进阶层（MVP2 §3.2；rerank 走全局配置不进单请求契约）----
+    top_k: str | int | None = None
+    chunk_top_k: str | int | None = None
+    max_total_tokens: str | int | None = None
+
+    @field_validator("history_turns")
+    @classmethod
+    def _history_turns(cls, v: int | None) -> int | None:
+        if v is None:
+            return v
+        if not _HISTORY_TURNS_RANGE[0] <= v <= _HISTORY_TURNS_RANGE[1]:
+            raise ValueError(f"history_turns 取值范围 {_HISTORY_TURNS_RANGE[0]}–{_HISTORY_TURNS_RANGE[1]}")
+        return v
+
+    @field_validator("top_k")
+    @classmethod
+    def _top_k(cls, v: str | int | None) -> str | int | None:
+        if v is None:
+            return v
+        if isinstance(v, str):
+            if v not in query_service.TOP_K_GEARS:
+                raise ValueError(f"top_k 档位须为 {'/'.join(query_service.TOP_K_GEARS)} 或 {_TOP_K_RANGE[0]}–{_TOP_K_RANGE[1]} 的整数")
+        elif not _TOP_K_RANGE[0] <= v <= _TOP_K_RANGE[1]:
+            raise ValueError(f"top_k 自定义取值范围 {_TOP_K_RANGE[0]}–{_TOP_K_RANGE[1]}")
+        return v
+
+    @field_validator("chunk_top_k")
+    @classmethod
+    def _chunk_top_k(cls, v: str | int | None) -> str | int | None:
+        if v is None:
+            return v
+        if isinstance(v, str):
+            if v not in query_service.CHUNK_TOP_K_GEARS:
+                raise ValueError(f"chunk_top_k 档位须为 {'/'.join(query_service.CHUNK_TOP_K_GEARS)} 或 {_CHUNK_TOP_K_RANGE[0]}–{_CHUNK_TOP_K_RANGE[1]} 的整数")
+        elif not _CHUNK_TOP_K_RANGE[0] <= v <= _CHUNK_TOP_K_RANGE[1]:
+            raise ValueError(f"chunk_top_k 自定义取值范围 {_CHUNK_TOP_K_RANGE[0]}–{_CHUNK_TOP_K_RANGE[1]}")
+        return v
+
+    @field_validator("max_total_tokens")
+    @classmethod
+    def _max_total_tokens(cls, v: str | int | None) -> str | int | None:
+        if v is None:
+            return v
+        if isinstance(v, str):
+            if v not in query_service.BUDGET_GEARS:
+                raise ValueError(f"max_total_tokens 档位须为 {'/'.join(query_service.BUDGET_GEARS)} 或 {_MAX_TOTAL_TOKENS_RANGE[0]}–{_MAX_TOTAL_TOKENS_RANGE[1]} 的整数")
+        elif not _MAX_TOTAL_TOKENS_RANGE[0] <= v <= _MAX_TOTAL_TOKENS_RANGE[1]:
+            raise ValueError(f"max_total_tokens 自定义取值范围 {_MAX_TOTAL_TOKENS_RANGE[0]}–{_MAX_TOTAL_TOKENS_RANGE[1]}")
+        return v
 
 
 def _sse(event: str, data: dict) -> str:
@@ -73,6 +144,17 @@ async def query_kb(
         tenant_id=scope.user.tenant_id,
         kb_id=scope.kb_id,
         session_id=body.session_id,
+        history_turns=body.history_turns
+        if body.history_turns is not None
+        else query_service.DEFAULT_HISTORY_TURNS,
+    )
+    opts = query_service.QueryOptions(
+        mode=body.mode,
+        response_type=body.response_type,
+        user_prompt=body.user_prompt,
+        top_k=body.top_k,
+        chunk_top_k=body.chunk_top_k,
+        max_total_tokens=body.max_total_tokens,
     )
 
     async def event_stream() -> AsyncIterator[str]:
@@ -85,7 +167,7 @@ async def query_kb(
         try:
             rag = await registry.get(scope.workspace)
             async for token in query_service.stream_answer(
-                registry, rag, scope.workspace, body.query, ctx.history
+                registry, rag, scope.workspace, body.query, ctx.history, opts
             ):
                 answer_parts.append(token)
                 yield _sse("token", {"content": token})

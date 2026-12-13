@@ -30,6 +30,7 @@ from app.middleware import register_middleware
 from app.rag_registry import RagRegistry
 from app.routers.auth import router as auth_router
 from app.routers.documents import router as documents_router
+from app.routers.excerpts import router as excerpts_router
 from app.routers.health import router as health_router
 from app.routers.kb import router as kb_router
 from app.routers.query import router as query_router
@@ -79,6 +80,7 @@ def create_app() -> FastAPI:
     application.include_router(auth_router)
     application.include_router(kb_router)
     application.include_router(documents_router)
+    application.include_router(excerpts_router)
     application.include_router(query_router)
     return application
 

@@ -63,4 +63,31 @@
 
 ## 实现记录
 
-> 完成后填写：QueryIn 最终字段表、档位常量定稿、契约测试覆盖清单、与 Stage 4（前端面板）常量的对齐确认。
+> 2026-12-13 完成并验收通过：单元 6 例（tests/unit/test_query_config.py）+ 集成 2 例（tests/integration/test_query_contract.py）全绿；全量 pytest 24/24。
+
+### QueryIn 最终字段表（全部 Optional + Literal 白名单，非法值 422）
+| 字段 | 类型（Literal） | 缺省行为 |
+|---|---|---|
+| `mode` | mix / global / local / hybrid / naive / bypass | 引擎现值 mix |
+| `response_type` | Multiple Paragraphs / Bullet Points / Single Paragraph | 引擎现值 |
+| `user_prompt` | str ≤500 字 | 不注入 |
+| `history_turns` | 0 / 3 / 5 / 10 | 5 轮（= MVP1 固定注入 10 条，零漂移） |
+| `top_k` | narrow(30) / standard(60) / wide(100) 档位标识 | 引擎现值（1.5.8 默认 40） |
+| `chunk_top_k` | few(6) / standard(12) / many(24) 档位标识 | 引擎现值（默认 20） |
+| `max_total_tokens` | lean(3000) / balanced(引擎默认) / rich(8000) | 引擎现值 30000 |
+
+### 档位常量定稿与关键决策
+- **档位常量**：`query_service.TOP_K_GEARS / CHUNK_TOP_K_GEARS / BUDGET_GEARS`；前端镜像 `src/web/src/api/queryConfig.ts` 的 `GEAR_VALUES`（跨语言无法单文件，两处同源镜像 + 注释互指，改动必须同步）。
+- **图谱配比随预算派生**：lean/rich 档按 `budget/30000` 比例缩放 `max_entity_tokens`（6000→600/1600）与 `max_relation_tokens`（8000→800/2133）——不派生会撞引擎预算校验（entity+relation > max_total 直接异常）；balanced 不设任何 token 字段。
+- **bypass 显式短路**：`build_query_param` 中 mode=bypass 直接返回，检索类档位全部不传引擎。
+- **"标准"档 ≠ 引擎现值**：引擎默认 top_k=40/chunk_top_k=20，文档档位"标准"=60/12。协调方式：**前端 dirty-send**——`configPayload` 只发与缺省不同的字段，未改任何设置时请求体与 MVP1 完全相同（缺省全等回归的真正落点）；用户显式选"标准"才发 standard→60。前端默认 chip 显示"标准"语义标签，不等于发参数。
+- **rerank**：走全局配置不进单请求契约（QueryParam.enable_rerank 为全局开关），前端置灰提示"未部署 · 不可用"。
+- **`conversation_repo.list_recent` 补 limit 参数**（默认 `_HISTORY_LIMIT=10`），既有调用方零改动。
+
+### 契约测试覆盖
+- 缺省全等回归（opts=None 与 MVP1 手写 QueryParam 逐字段相等）；档位映射；预算派生；balanced 不动；bypass 短路；user_prompt/response_type 透传；7 组非法值 422（含裸数字 top_k=60、history_turns=2、user_prompt 501 字）；build_context history_turns 0/3/缺省=10 条。
+
+### UX v2 增量（2026-12-13 二次评审定稿）：数值自定义档
+- 用户反馈"只有 3~4 个档位剥夺了自定义可能性"→ **契约放宽为「档位标识 | 范围内整数」双形态**，档位保留为快速选择，范围内任意整数放行，越界 422。定稿范围：history_turns 0–20 / top_k 10–200 / chunk_top_k 1–50 / max_total_tokens 1000–30000。
+- 实现：QueryIn 的 4 个数值字段改 `str | int | None` + `field_validator` 分形态校验（str 查档位表、int 查范围）；`query_service._resolve()` 统一解析（档位 → 映射值，整数透传）；`build_query_param` 的 truthy 判断改 `is not None`（自定义 0 不会被吞——虽范围下限已防住，语义上必须严格）。
+- 测试影响：原"裸数字 422"用例（top_k=60 / history_turns=2 / max_total_tokens=3000）**已全部合法**，改为越界用例（top_k=500/5、history_turns=21/-1、max_total_tokens=500/40000）；合法放行语义由单元层 QueryIn 模型验证覆盖（**不发起真实 POST——合法请求会进 SSE 烧 LLM**，这是本次踩的测试设计坑）。

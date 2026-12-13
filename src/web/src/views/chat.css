@@ -20,6 +20,52 @@
   font-weight: 700;
   font-family: var(--font-display);
 }
+
+/* MVP2：侧栏「会话 / 收藏夹」切换 tab（原型 .session-filter 同款） */
+.session-filter {
+  display: flex;
+  gap: 6px;
+  padding: 0 10px 8px;
+}
+.session-filter button {
+  flex: 1;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 8px;
+  padding: 5px 0;
+  font-size: 12.5px;
+  color: var(--muted);
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.session-filter button:hover {
+  color: var(--brand-deep);
+  border-color: var(--brand-line);
+  background: var(--brand-soft);
+}
+.session-filter button.on {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+  font-weight: 500;
+}
+
+/* MVP2R v2：收藏夹已页面化（ExcerptVault 路由页），侧栏仅保留会话列表 */
+
+/* MVP2：当前配置组合摘要 chip（原型 #qopts-chip 绿色 tag 同款） */
+.cfg-chip {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--brand-deep);
+  background: var(--brand-soft);
+  border: 1px solid var(--brand-line);
+  border-radius: 999px;
+  padding: 3px 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 260px;
+}
 .session-list {
   flex: 1;
   overflow: auto;

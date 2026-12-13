@@ -31,9 +31,17 @@ async def save_message(
 
 
 async def list_recent(
-    pool: asyncpg.Pool, *, tenant_id: str, kb_id: str, session_id: str
+    pool: asyncpg.Pool,
+    *,
+    tenant_id: str,
+    kb_id: str,
+    session_id: str,
+    limit: int = _HISTORY_LIMIT,
 ) -> list[asyncpg.Record]:
-    """取该会话最近若干条消息（时间正序返回，供直接拼 conversation_history）。"""
+    """取该会话最近若干条消息（时间正序返回，供直接拼 conversation_history）。
+
+    limit 参数化（MVP2 history_turns）：注入条数由调用方决定，默认 10 条
+    （5 轮）与 MVP1 固定行为一致。"""
     return await pool.fetch(
         """
         SELECT role, content FROM (
@@ -48,7 +56,7 @@ async def list_recent(
         tenant_id,
         kb_id,
         session_id,
-        _HISTORY_LIMIT,
+        limit,
     )
 
 

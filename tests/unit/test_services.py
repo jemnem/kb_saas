@@ -124,8 +124,9 @@ async def test_build_context_injects_history_in_order(monkeypatch):
     """历史正序注入 + 新会话自动生成 session_id——多轮连贯的根基。"""
     seen = {}
 
-    async def fake_recent(pool, *, tenant_id, kb_id, session_id):
+    async def fake_recent(pool, *, tenant_id, kb_id, session_id, limit=10):
         seen["sid"] = session_id
+        seen["limit"] = limit
         return [] if session_id != "s1" else [
             {"role": "user", "content": "第一问"},
             {"role": "assistant", "content": "第一答"},
@@ -134,6 +135,7 @@ async def test_build_context_injects_history_in_order(monkeypatch):
     monkeypatch.setattr(query_service.conversation_repo, "list_recent", fake_recent)
     ctx = await query_service.build_context(FakePool(), tenant_id="t", kb_id="k", session_id="s1")
     assert seen["sid"] == "s1"  # 指定会话 → 原样查询
+    assert seen["limit"] == 10  # 缺省 5 轮 = 10 条（MVP1 行为不变）
     assert [h["role"] for h in ctx.history] == ["user", "assistant"]
     assert ctx.session_id == "s1"
 

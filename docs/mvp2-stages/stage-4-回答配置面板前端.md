@@ -38,4 +38,35 @@ chat-head 常驻「⚙ 回答设置」按钮 + 右侧抽屉（**常用平铺 + �
 
 ## 实现记录
 
-> 完成后填写：抽屉组件拆分结果、与 Stage 3 常量对齐确认、与原型的差异点（如有）、请求体参数核对结论。
+> 2026-12-13 完成并验收通过：浏览器走查 PASS（抽屉两段式结构 → 改档位 → chip 即时更新"快速回答 · 详述 · 记忆0轮" → 真实提问 SSE 正常）。
+
+### 组件拆分
+| 文件 | 职责 |
+|---|---|
+| `src/web/src/api/queryConfig.ts` | 前端唯一事实源：QueryConfig 类型、DEFAULT_QUERY_CONFIG、UI 标签表、GEAR_VALUES（与后端 query_service 镜像）、`configChip()`、`configPayload()` |
+| `src/web/src/components/ConfigDrawer.vue` | 右侧抽屉（Teleport 浮层，不改 chat 布局高度）：常用平铺 + 高级档位分组；重排序置灰"未部署 · 不可用" |
+| `src/web/src/api/chat.ts` | stream() 增加 `params` 参数，请求体合并配置字段 |
+| `src/web/src/views/Chat.vue` | chat-head 常驻「⚙ 回答设置」+「收藏」按钮、`.cfg-chip` 绿色摘要、queryCfg 状态接线 |
+
+### 关键实现决策
+- **dirty-send（缺省全等的落点）**：`configPayload` 只发用户改过的字段，缺省请求体与 MVP1 完全一致——因此引擎默认 top_k=40/chunk_top_k=20 不会被前端默认档位（60/12）悄悄覆盖；用户显式改档位才发档位标识。
+- **抽屉实现为手写组件而非 Element Plus Drawer**：main.ts 虽注册了 ElementPlus，但全站视觉是手写 CSS（AppDialog 同款风格），原型抽屉也是自绘样式；手写与原型 markup 逐项一致且主题令牌统一。
+- **与原型的差异点**：原型 select 档位 option 的 value 是裸数字（30/60/100），实现按 Stage 3 契约发档位标识（narrow/standard/wide），option 文案保持"窄（30）"形式——数值只作展示，契约面是档位语义。原型顶栏"RAG · 流式"tag 与"今日配额 X/20"属 MVP1 原型基线（实现里配额行是字数统计），不在 MVP2 同步范围。
+- **chip 即时更新**：queryCfg 为响应式 state，抽屉 v-model 直接驱动；`自定义要求` 非空时 chip 追加"自定义要求"。
+
+### 请求体参数核对结论
+- 浏览器网络工具无法直接读取 POST body（沙箱限制），参数正确性由三层证据链锁定：① `configPayload` 单元逻辑（dirty-send diff）；② 集成契约测试（非法值 422 + 缺省全等）；③ 真实走查请求 200 且 naive 模式返回 `[no-context]`（空库无检索上下文，符合直答行为）。
+
+## 实现记录 v2（2026-12-13 UX 二次评审落地）
+
+设计稿 `docs/prototypes/mvp2-ux-polish-draft.html`（v2）定稿后落地，生产代码同步：
+
+### v2 变更点
+- **立体感重塑**：裸 select 全部替换为**选项立体卡片**（左色柱/hover 抬升/投影）+ **档位分段药丸**（选中态渐变浮雕）；抽屉头部加副标题"仅作用于下一次提问"、顶部淡绿渐变洗染氛围层；分组标题改墨绿小签 + 细线延伸；底栏新增当前组合 chip + **恢复默认**按钮（状态 + DOM 双向复位，qoSyncField 语义）。
+- **ⓘ tooltip 全覆盖**：每个选项右上角 ⓘ，hover 深底反白气泡，统一结构"作用 → 不同选择的效果"；文案收敛在 `queryConfig.OPT_TIPS`（单一事实源），枚举型字段注明"不可自定义数值"。
+- **数值自定义档**：数值卡末尾加虚线「自定义」药丸 → 点开行内数字输入框（种子值 = 当前档位映射值，点击即生效），范围实时校验（越界红框 + "超出范围"，不更新状态）；档位与自定义互斥；自定义值如实进 chip（如 记忆7轮）。`configPayload` 双形态透传（档位发标识、自定义发数字）。
+- **自定义提示词**：改名 + 多行 textarea（≤500 字实时计数，v-model 截断）+ 快捷指令 chips（点击追加）。
+
+### 实现备注
+- 组件内部用显式 8 张卡片而非通用循环——字段形态各异（枚举/数值/文本），显式写法可读性更高；`NumField/StrField` 类型 + 记录式 reactive 管理 custom 行状态。
+- 走查确认：卡片/药丸/tooltip/自定义展开/越界提示/chip 实时更新（记忆7轮）全部 PASS。

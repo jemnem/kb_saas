@@ -1,0 +1,546 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MVP2 UX 打磨设计稿 v2 · 数值自定义 + 收藏页面化</title>
+<style>
+  :root {
+    --paper: #f5f3ea; --surface: #fffdf7; --ink: #1d2a22; --muted: #71806f;
+    --brand: #0e6b43; --brand-deep: #0a4d31; --brand-ink: #0c1b13;
+    --brand-soft: #e6f1e9; --brand-line: #bfdcc9;
+    --warn: #a9771c; --warn-soft: #faf1dd; --danger: #b23a2c; --danger-soft: #fbeae7;
+    --border: rgba(29, 42, 34, 0.14); --shadow: 0 2px 10px rgba(29, 42, 34, 0.08);
+    --font-display: 'Noto Serif SC', 'Songti SC', serif;
+    --font-body: 'Noto Sans SC', 'PingFang SC', sans-serif;
+    --font-mono: 'JetBrains Mono', Menlo, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: var(--font-body); color: var(--ink);
+    background:
+      radial-gradient(1200px 600px at 80% -10%, rgba(14,107,67,0.06), transparent 60%),
+      radial-gradient(900px 500px at -10% 100%, rgba(169,119,28,0.05), transparent 60%),
+      var(--paper);
+    padding: 32px 24px 80px; }
+  .wrap { max-width: 1180px; margin: 0 auto; }
+  .page-head h1 { font-family: var(--font-display); font-size: 24px; letter-spacing: 0.5px; }
+  .page-head .sub { color: var(--muted); font-size: 13.5px; margin-top: 8px; line-height: 1.8; }
+  .design-note { margin-top: 14px; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .design-note .n { background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 12px 14px; font-size: 12.5px; line-height: 1.7; box-shadow: var(--shadow); }
+  .design-note .n b { color: var(--brand-deep); display: block; margin-bottom: 4px; font-family: var(--font-display); }
+
+  .cols { display: grid; grid-template-columns: 400px 1fr; gap: 28px; align-items: start; margin-top: 26px; }
+  @media (max-width: 1000px) { .cols { grid-template-columns: 1fr; } }
+  .panel-label { font-family: var(--font-mono); font-size: 12px; color: var(--muted); margin: 0 0 10px 2px; letter-spacing: 1px; }
+
+  /* ================= ① 抽屉 v2：档位 + 自定义数值 ================= */
+  .drawer-stage { background: rgba(12,27,19,0.45); border-radius: 16px; padding: 18px 0 18px 18px;
+    display: flex; justify-content: flex-end; min-height: 980px; }
+  .drawer { width: 372px; height: 944px; background: var(--surface); border-left: 1px solid var(--border);
+    border-radius: 14px 0 0 14px; box-shadow: -16px 0 44px rgba(12, 27, 19, 0.28);
+    display: flex; flex-direction: column; overflow: hidden; position: relative; }
+  .drawer::before { content: ''; position: absolute; inset: 0 0 auto 0; height: 220px; pointer-events: none;
+    background: linear-gradient(180deg, rgba(14,107,67,0.08), rgba(14,107,67,0.02) 70%, transparent); }
+  .dw-head { position: relative; padding: 18px 20px 14px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+    background: rgba(255,253,247,0.6); backdrop-filter: blur(4px); }
+  .dw-head .t { font-family: var(--font-display); font-weight: 700; font-size: 16px; }
+  .dw-head .t small { display: block; font-family: var(--font-body); font-weight: 400; font-size: 11px; color: var(--muted); margin-top: 3px; }
+  .dw-body { flex: 1; overflow: auto; padding: 16px 18px 8px; position: relative; }
+  .dw-group { display: flex; align-items: center; gap: 10px; margin: 18px 0 10px; }
+  .dw-group:first-child { margin-top: 0; }
+  .dw-group .g-tag { font-family: var(--font-mono); font-size: 11px; color: var(--brand-deep);
+    background: var(--brand-soft); border: 1px solid var(--brand-line); padding: 2px 10px;
+    border-radius: 999px; letter-spacing: 1px; }
+  .dw-group .g-line { flex: 1; height: 1px; background: linear-gradient(90deg, var(--brand-line), transparent); }
+
+  .opt-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 12px 14px 13px; margin-bottom: 10px; position: relative;
+    box-shadow: 0 1px 4px rgba(29,42,34,0.06); transition: box-shadow .18s, border-color .18s; }
+  .opt-card::before { content: ''; position: absolute; left: 0; top: 12px; bottom: 12px; width: 3px;
+    border-radius: 3px; background: var(--brand-line); transition: background .18s; }
+  .opt-card:hover { border-color: var(--brand-line); box-shadow: 0 4px 14px rgba(14,107,67,0.12); }
+  .opt-card:hover::before { background: var(--brand); }
+  .opt-card.disabled { opacity: 0.62; }
+  .opt-head { display: flex; align-items: center; gap: 6px; margin-bottom: 9px; }
+  .opt-head .lb { font-size: 13px; font-weight: 600; }
+  .opt-head .eng { font-family: var(--font-mono); font-size: 10.5px; color: var(--muted);
+    background: rgba(29,42,34,0.06); padding: 1px 6px; border-radius: 4px; }
+
+  /* tooltip */
+  .tip { position: relative; margin-left: auto; width: 16px; height: 16px; border-radius: 50%;
+    border: 1px solid var(--brand-line); color: var(--brand-deep); font-size: 10px; font-weight: 700;
+    display: inline-flex; align-items: center; justify-content: center; cursor: help; flex-shrink: 0;
+    font-family: var(--font-mono); background: var(--brand-soft); }
+  .tip .tipbox { position: absolute; right: -8px; top: 24px; width: 252px; z-index: 30;
+    background: var(--brand-ink); color: #dcebe0; font-size: 11.5px; line-height: 1.75; font-weight: 400;
+    border-radius: 10px; padding: 11px 13px; box-shadow: 0 10px 30px rgba(12,27,19,0.35);
+    opacity: 0; visibility: hidden; transform: translateY(-4px); transition: all .16s ease-out;
+    text-align: left; pointer-events: none; }
+  .tip .tipbox::before { content: ''; position: absolute; top: -5px; right: 12px; width: 9px; height: 9px;
+    background: var(--brand-ink); transform: rotate(45deg); }
+  .tip:hover .tipbox { opacity: 1; visibility: visible; transform: translateY(0); }
+  .tip .tipbox b { color: #8fe3b4; display: block; margin-bottom: 3px; font-family: var(--font-display); font-size: 12px; }
+  .tip .tipbox .fx { display: block; margin-top: 5px; color: #a9c7b1; }
+  .tip .tipbox .fx em { color: #8fe3b4; font-style: normal; }
+
+  .segs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .seg { position: relative; border: 1px solid var(--border); background: var(--surface);
+    border-radius: 999px; padding: 5px 13px; font-size: 12.5px; color: var(--muted);
+    cursor: pointer; transition: all .15s; user-select: none; }
+  .seg:hover { border-color: var(--brand-line); color: var(--brand-deep); }
+  .seg.on { background: linear-gradient(180deg, var(--brand), var(--brand-deep)); border-color: var(--brand-deep);
+    color: #fff; font-weight: 600; box-shadow: inset 0 1px 0 rgba(255,255,255,0.25), 0 2px 8px rgba(14,107,67,0.3); }
+  .seg.custom { border-style: dashed; }
+  .seg.custom.on { border-style: solid; }
+
+  /* 自定义数值展开区 */
+  .custom-row { display: none; align-items: center; gap: 10px; margin-top: 10px;
+    padding: 10px 12px; background: var(--brand-soft); border: 1px dashed var(--brand-line); border-radius: 10px; }
+  .custom-row.open { display: flex; }
+  .custom-row input { width: 84px; border: 1px solid var(--brand-line); border-radius: 8px;
+    padding: 5px 8px; font-family: var(--font-mono); font-size: 13px; color: var(--ink);
+    background: var(--surface); outline: none; text-align: center; }
+  .custom-row input:focus { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(14,107,67,0.12); }
+  .custom-row .range { font-family: var(--font-mono); font-size: 10.5px; color: var(--muted); }
+  .custom-row .err { color: var(--danger); font-size: 11px; display: none; }
+  .custom-row.invalid .err { display: inline; }
+  .custom-row input.invalid { border-color: var(--danger); }
+
+  .prompt-area { position: relative; }
+  .prompt-area textarea { width: 100%; min-height: 74px; max-height: 140px; resize: vertical;
+    border: 1px solid var(--border); border-radius: 10px; background: var(--paper);
+    font-family: var(--font-body); font-size: 13px; line-height: 1.7; color: var(--ink);
+    padding: 10px 12px 22px; outline: none; transition: border-color .15s, box-shadow .15s; }
+  .prompt-area textarea:focus { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(14,107,67,0.12); background: var(--surface); }
+  .prompt-area .cnt { position: absolute; right: 10px; bottom: 8px; font-family: var(--font-mono);
+    font-size: 10.5px; color: var(--muted); }
+  .prompt-chips { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  .p-chip { font-size: 11px; color: var(--brand-deep); background: var(--brand-soft);
+    border: 1px dashed var(--brand-line); border-radius: 999px; padding: 3px 10px; cursor: pointer; transition: all .15s; }
+  .p-chip:hover { background: var(--brand); color: #fff; border-style: solid; }
+
+  .dw-foot { padding: 12px 18px; border-top: 1px solid var(--border); display: flex;
+    align-items: center; gap: 10px; background: rgba(255,253,247,0.85); backdrop-filter: blur(4px); }
+  .dw-foot .cur { font-family: var(--font-mono); font-size: 11px; color: var(--brand-deep);
+    background: var(--brand-soft); border: 1px solid var(--brand-line); border-radius: 999px;
+    padding: 4px 10px; margin-right: auto; white-space: nowrap; overflow: hidden;
+    text-overflow: ellipsis; max-width: 200px; }
+  .btn { border-radius: 10px; padding: 8px 16px; font-size: 13px; cursor: pointer;
+    border: 1px solid var(--border); background: var(--surface); color: var(--ink); transition: all .15s; }
+  .btn.primary { background: linear-gradient(180deg, var(--brand), var(--brand-deep));
+    border-color: var(--brand-deep); color: #fff; font-weight: 600; box-shadow: 0 2px 8px rgba(14,107,67,0.3); }
+  .btn.primary:hover { filter: brightness(1.06); }
+  .btn.ghost:hover { border-color: var(--brand); color: var(--brand-deep); }
+
+  /* ================= ② 收藏夹 · 页面化（master-detail + 分享占位） ================= */
+  .page-stage { background: rgba(12,27,19,0.45); border-radius: 16px; padding: 0;
+    overflow: hidden; min-height: 980px; display: flex; align-items: stretch; }
+  .browser-chrome { display: none; }
+  .app-page { flex: 1; display: flex; flex-direction: column; background: var(--surface); }
+  .crumb-bar { padding: 12px 20px; border-bottom: 1px solid var(--border); display: flex;
+    align-items: center; gap: 8px; font-size: 13px; background: linear-gradient(180deg, rgba(14,107,67,0.05), transparent); }
+  .crumb-bar .back { color: var(--brand-deep); cursor: pointer; font-weight: 600; }
+  .crumb-bar .sep { color: var(--muted); }
+  .crumb-bar .cur { color: var(--muted); }
+  .vault { flex: 1; display: grid; grid-template-columns: 280px 1fr; min-height: 0; }
+
+  /* 左列表 */
+  .vault-list { border-right: 1px solid var(--border); display: flex; flex-direction: column; background: var(--paper); }
+  .vl-head { padding: 14px 16px 10px; }
+  .vl-head .t { font-family: var(--font-display); font-weight: 700; font-size: 15px; }
+  .vl-head .n { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
+  .vl-items { flex: 1; overflow: auto; padding: 4px 8px 10px; }
+  .v-item { padding: 10px 12px; border-radius: 10px; cursor: pointer; position: relative;
+    border: 1px solid transparent; margin-bottom: 4px; transition: all .15s; }
+  .v-item:hover { background: var(--brand-soft); }
+  .v-item.active { background: var(--surface); border-color: var(--brand-line);
+    box-shadow: 0 2px 8px rgba(14,107,67,0.1); }
+  .v-item .vt { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden;
+    text-overflow: ellipsis; padding-right: 44px; }
+  .v-item .vm { font-size: 11px; color: var(--muted); margin-top: 2px; display: flex; gap: 8px; align-items: center; }
+  .v-item .shared-badge { font-size: 9.5px; font-family: var(--font-mono); color: var(--warn);
+    background: var(--warn-soft); border: 1px solid rgba(169,119,28,0.3); border-radius: 4px; padding: 0 5px; }
+  .v-acts { position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
+    display: inline-flex; gap: 4px; opacity: 0; transition: opacity .15s; }
+  .v-item:hover .v-acts, .v-item:focus-within .v-acts { opacity: 1; }
+  .si-btn { width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 6px; background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+    font-size: 12px; cursor: pointer; transition: all .15s; }
+  .si-btn:hover { color: var(--brand-deep); border-color: var(--brand); background: var(--brand-soft); }
+  .si-btn.danger:hover { color: var(--danger); border-color: var(--danger); background: var(--danger-soft); }
+  .vl-empty { font-size: 12px; color: var(--muted); text-align: center; padding: 40px 16px; line-height: 1.8; }
+
+  /* 右详情 */
+  .vault-detail { display: flex; flex-direction: column; min-width: 0; }
+  .vd-head { padding: 16px 20px 12px; border-bottom: 1px solid var(--border);
+    background: linear-gradient(180deg, rgba(14,107,67,0.06), transparent);
+    display: flex; align-items: flex-start; gap: 12px; }
+  .vd-head .ht { flex: 1; min-width: 0; }
+  .vd-head .t { font-family: var(--font-display); font-weight: 700; font-size: 17px; }
+  .vd-head .meta { font-size: 11.5px; color: var(--muted); margin-top: 6px; display: flex; gap: 14px; flex-wrap: wrap; }
+  .vd-actions { display: flex; gap: 8px; align-items: center; position: relative; }
+  .btn-share { border: 1px solid var(--brand-line); background: var(--brand-soft); color: var(--brand-deep);
+    font-weight: 600; position: relative; }
+  .btn-share:hover { background: var(--brand); color: #fff; }
+
+  /* 分享 popover（占位 mock） */
+  .share-pop { position: absolute; top: 40px; right: 0; width: 264px; background: var(--surface);
+    border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 14px 40px rgba(12,27,19,0.25);
+    padding: 14px; z-index: 40; display: none; }
+  .share-pop.open { display: block; }
+  .share-pop .sp-t { font-weight: 700; font-size: 13px; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; }
+  .share-pop .sp-x { color: var(--muted); cursor: pointer; font-size: 15px; }
+  .share-pop .sp-row { font-size: 12px; color: var(--muted); line-height: 1.8; margin-top: 8px; }
+  .share-pop .sp-disabled { margin-top: 10px; background: var(--warn-soft); border: 1px solid rgba(169,119,28,0.3);
+    color: var(--warn); font-size: 11.5px; border-radius: 8px; padding: 8px 10px; line-height: 1.7; }
+  .share-pop .sp-opt { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted);
+    margin-top: 8px; opacity: 0.55; }
+  .share-pop .sp-opt .sw { width: 30px; height: 16px; border-radius: 999px; background: var(--border); position: relative; flex-shrink: 0; }
+  .share-pop .sp-opt .sw::after { content: ''; position: absolute; left: 2px; top: 2px; width: 12px; height: 12px;
+    border-radius: 50%; background: #fff; }
+
+  .vd-body { flex: 1; overflow: auto; padding: 6px 22px 14px; }
+  .turn-divider { display: flex; align-items: center; gap: 10px; margin: 16px 0 10px; }
+  .turn-divider:first-child { margin-top: 10px; }
+  .turn-divider .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--brand);
+    box-shadow: 0 0 0 3px var(--brand-soft); flex-shrink: 0; }
+  .turn-divider .tt { font-family: var(--font-mono); font-size: 11px; color: var(--muted); white-space: nowrap; }
+  .turn-divider .tt b { color: var(--brand-deep); font-weight: 600; }
+  .turn-divider .ln { flex: 1; height: 1px;
+    background: repeating-linear-gradient(90deg, var(--brand-line) 0 6px, transparent 6px 12px); }
+  .flow { display: flex; flex-direction: column; gap: 10px; }
+  .msg-row { display: flex; gap: 10px; max-width: 86%; }
+  .msg-row.user { align-self: flex-end; flex-direction: row-reverse; }
+  .avatar { width: 28px; height: 28px; border-radius: 8px; flex-shrink: 0; display: flex;
+    align-items: center; justify-content: center; font-size: 11px; font-weight: 700; }
+  .msg-row.ai .avatar { background: var(--brand-ink); color: #3fd08c; font-family: var(--font-mono); }
+  .msg-row.user .avatar { background: var(--brand); color: #fff; }
+  .bub-col { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .msg-row.user .bub-col { align-items: flex-end; }
+  .bubble { padding: 10px 14px; border-radius: 12px; font-size: 13.5px; line-height: 1.8; }
+  .msg-row.user .bubble { background: var(--brand); color: #fff; border-top-right-radius: 4px;
+    box-shadow: 0 2px 8px rgba(14,107,67,0.25); }
+  .msg-row.ai .bubble { background: var(--paper); border: 1px solid var(--border); border-top-left-radius: 4px;
+    box-shadow: 0 1px 4px rgba(29,42,34,0.06); }
+  .bub-role { font-size: 10.5px; color: var(--muted); }
+  .bub-role .who { color: var(--brand-deep); font-weight: 600; }
+  .bubble.md p { margin: 0 0 6px; }
+  .bubble.md p:last-child { margin-bottom: 0; }
+  .bubble.md strong { color: var(--brand-deep); }
+  .bubble.md blockquote { border-left: 3px solid var(--brand-line); padding: 1px 0 1px 10px;
+    color: var(--muted); font-size: 12.5px; margin-top: 6px; }
+  .bubble.md ul { padding-left: 1.4em; margin: 4px 0; }
+  .vd-foot { padding: 12px 20px; border-top: 1px solid var(--border); display: flex;
+    justify-content: space-between; align-items: center; background: rgba(255,253,247,0.85); }
+  .vd-foot .hint { font-size: 11.5px; color: var(--muted); line-height: 1.6; }
+
+  .foot-note { margin-top: 30px; background: var(--surface); border: 1px solid var(--border);
+    border-radius: 12px; padding: 18px 20px; box-shadow: var(--shadow); }
+  .foot-note h3 { font-family: var(--font-display); font-size: 15px; color: var(--brand-deep); margin-bottom: 10px; }
+  .foot-note ul { padding-left: 1.4em; font-size: 13px; line-height: 2; }
+  .foot-note ul li b { color: var(--brand-deep); }
+  .foot-note table { border-collapse: collapse; margin: 10px 0; font-size: 12.5px; width: 100%; }
+  .foot-note th, .foot-note td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; }
+  .foot-note th { background: var(--brand-soft); font-family: var(--font-mono); font-size: 11.5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="page-head">
+    <h1>MVP2 UX 打磨 · 设计稿 v2（评审用，未改生产代码）</h1>
+    <div class="sub">v2 增量：① 数字型配置字段不再只有 3~4 个档位——每张档位卡新增「自定义」档，点开输入任意范围内数值（带范围校验）；② 收藏从弹窗升级为<strong>路由级页面</strong>（左列表 + 右详情），详情头部带「分享」入口（本期 UI 占位，后端规划见底部）。</div>
+    <div class="design-note">
+      <div class="n"><b>① 档位 + 自定义并存</b>档位 = 快速选择；「自定义」= 兜底自由度。点击自定义药丸展开数字输入框，范围实时校验（红色提示），档位与自定义互斥。引擎枚举型字段（检索范围/回答格式）保持纯档位，不可自定义。</div>
+      <div class="n"><b>② 收藏页面化</b>收藏夹 tab 点击进入独立路由页 /kb/:id/excerpts：左侧收藏列表（hover 行内 ✎/✕、active 高亮）+ 右侧对话流详情（轮次分界线 + 时间）。「分享」按钮弹出占位面板：链接/有效期/权限（置灰，后端能力规划中）。</div>
+    </div>
+  </div>
+
+  <div class="cols">
+    <!-- ================= ① 抽屉 v2 ================= -->
+    <div>
+      <div class="panel-label">① 回答设置抽屉 v2 · 档位 + 自定义数值（点击「自定义」药丸体验展开交互）</div>
+      <div class="drawer-stage">
+        <aside class="drawer">
+          <div class="dw-head">
+            <div class="t">检索与回答设置<small>仅作用于下一次提问 · 不保存偏好</small></div>
+            <button class="dw-close">×</button>
+          </div>
+          <div class="dw-body">
+            <div class="dw-group"><span class="g-tag">常用</span><span class="g-line"></span></div>
+
+            <div class="opt-card">
+              <div class="opt-head">
+                <span class="lb">检索范围</span><span class="eng">mode · 枚举</span>
+                <span class="tip">ⓘ<span class="tipbox"><b>决定回答前"查什么"</b>
+                  <span class="fx">标准 = 图谱 + 向量综合（推荐） · 混合检索 = 本地 + 全局轮替融合 · 全局 = 跨文档主题 · 深挖 = 实体细节 · <em>快速回答 = 纯向量最快</em> · <em>直答 = 不检索无引用</em>。引擎枚举，不可自定义数值。</span>
+                </span></span>
+              </div>
+              <div class="segs">
+                <span class="seg on">标准</span><span class="seg">混合检索</span><span class="seg">全局</span><span class="seg">深挖</span><span class="seg">快速回答</span><span class="seg">直答</span>
+              </div>
+            </div>
+
+            <div class="opt-card">
+              <div class="opt-head">
+                <span class="lb">回答格式</span><span class="eng">response_type · 枚举</span>
+                <span class="tip">ⓘ<span class="tipbox"><b>控制答案的组织形态</b>
+                  <span class="fx">详述 = 多段落完整论述（默认） · 要点 = 项目符号列表 · 简短 = 单段落精炼最省 token。引擎枚举，不可自定义。</span>
+                </span></span>
+              </div>
+              <div class="segs"><span class="seg on">详述</span><span class="seg">要点</span><span class="seg">简短</span></div>
+            </div>
+
+            <div class="opt-card">
+              <div class="opt-head">
+                <span class="lb">上下文记忆</span><span class="eng">history_turns</span>
+                <span class="tip">ⓘ<span class="tipbox"><b>带最近几轮对话进提示词</b>
+                  <span class="fx"><em>单轮（0）最快最省</em>；轮数越多追问越连贯，但更慢更贵。<em>0–20 轮内可自定义任意整数</em>，不局限于 3/5/10 档。</span>
+                </span></span>
+              </div>
+              <div class="segs"><span class="seg">单轮</span><span class="seg">3 轮</span><span class="seg on">5 轮</span><span class="seg">10 轮</span>
+                <span class="seg custom" onclick="toggleCustom(this,'cr-history')">自定义</span></div>
+              <div class="custom-row" id="cr-history">
+                <input type="number" min="0" max="20" value="7" aria-label="自定义记忆轮数">
+                <span class="range">范围 0–20 · 整数</span>
+                <span class="err">超出范围</span>
+              </div>
+            </div>
+
+            <div class="opt-card">
+              <div class="opt-head">
+                <span class="lb">自定义提示词</span><span class="eng">user_prompt</span>
+                <span class="tip">ⓘ<span class="tipbox"><b>每次提问附带给模型的额外指令</b>
+                  <span class="fx">例："用表格对比""面向初学者"。≤500 字，仅本次提问生效。留空 = 不附加。</span>
+                </span></span>
+              </div>
+              <div class="prompt-area">
+                <textarea placeholder="给模型的附加指令，例如：&#10;• 用表格对比两个方案&#10;• 面向初学者，避免术语"></textarea>
+                <span class="cnt">0 / 500</span>
+              </div>
+              <div class="prompt-chips">
+                <span class="p-chip">用表格对比</span><span class="p-chip">面向初学者</span><span class="p-chip">给出原文出处</span>
+              </div>
+            </div>
+
+            <div class="dw-group"><span class="g-tag">高级 · 档位 + 自定义</span><span class="g-line"></span></div>
+
+            <div class="opt-card">
+              <div class="opt-head">
+                <span class="lb">检索广度</span><span class="eng">top_k</span>
+                <span class="tip">ⓘ<span class="tipbox"><b>图谱检索的候选量</b>
+                  <span class="fx">窄 30 更快更聚焦 · 标准 60 平衡 · 宽 100 召回更全更慢。<em>10–200 内可自定义任意数值</em>。仅影响图谱侧，纯向量/直答不生效。</span>
+                </span></span>
+              </div>
+              <div class="segs"><span class="seg">窄 · 30</span><span class="seg on">标准 · 60</span><span class="seg">宽 · 100</span>
+                <span class="seg custom" onclick="toggleCustom(this,'cr-topk')">自定义</span></div>
+              <div class="custom-row" id="cr-topk">
+                <input type="number" min="10" max="200" value="80" aria-label="自定义检索广度">
+                <span class="range">范围 10–200</span>
+                <span class="err">超出范围</span>
+              </div>
+            </div>
+
+            <div class="opt-card">
+              <div class="opt-head">
+                <span class="lb">引用密度</span><span class="eng">chunk_top_k</span>
+                <span class="tip">ⓘ<span class="tipbox"><b>进入提示词的文档片段数量</b>
+                  <span class="fx">少 6 省 token · 标准 12 平衡 · 多 24 引用更丰富、成本最高。<em>1–50 内可自定义</em>。直接决定回答的"依据材料量"。</span>
+                </span></span>
+              </div>
+              <div class="segs"><span class="seg">少 · 6</span><span class="seg on">标准 · 12</span><span class="seg">多 · 24</span>
+                <span class="seg custom" onclick="toggleCustom(this,'cr-chunk')">自定义</span></div>
+              <div class="custom-row" id="cr-chunk">
+                <input type="number" min="1" max="50" value="16" aria-label="自定义引用密度">
+                <span class="range">范围 1–50</span>
+                <span class="err">超出范围</span>
+              </div>
+            </div>
+
+            <div class="opt-card">
+              <div class="opt-head">
+                <span class="lb">回答预算</span><span class="eng">max_total_tokens</span>
+                <span class="tip">ⓘ<span class="tipbox"><b>单次回答的 token 上限保护</b>
+                  <span class="fx">精简 3000 短平快 · 平衡 = 引擎默认 · 详尽 8000 长答案。<em>1000–30000 内可自定义</em>；图谱实体/关系配比始终按预算比例自动联动。</span>
+                </span></span>
+              </div>
+              <div class="segs"><span class="seg">精简 · 3000</span><span class="seg on">平衡</span><span class="seg">详尽 · 8000</span>
+                <span class="seg custom" onclick="toggleCustom(this,'cr-budget')">自定义</span></div>
+              <div class="custom-row" id="cr-budget">
+                <input type="number" min="1000" max="30000" value="12000" aria-label="自定义回答预算">
+                <span class="range">范围 1000–30000</span>
+                <span class="err">超出范围</span>
+              </div>
+            </div>
+
+            <div class="opt-card disabled">
+              <div class="opt-head">
+                <span class="lb">重排序</span><span class="eng">rerank</span>
+                <span class="tip">ⓘ<span class="tipbox"><b>对召回候选做二次精排，提升引用精度</b>
+                  <span class="fx">需要先部署 rerank 模型（全局运维配置）。当前未部署，置灰不可选。</span>
+                </span></span>
+              </div>
+              <div class="segs"><span class="seg">未部署 · 不可用</span></div>
+            </div>
+          </div>
+          <div class="dw-foot">
+            <span class="cur">标准 · 详述 · 记忆5轮</span>
+            <button class="btn ghost">恢复默认</button>
+            <button class="btn primary">完成</button>
+          </div>
+        </aside>
+      </div>
+    </div>
+
+    <!-- ================= ② 收藏夹页面 v2 ================= -->
+    <div>
+      <div class="panel-label">② 收藏夹 · 路由级页面（左列表 + 右详情 + 分享入口，点击「分享」看占位面板）</div>
+      <div class="page-stage">
+        <div class="app-page">
+          <div class="crumb-bar">
+            <span class="back">‹ 返回问答</span>
+            <span class="sep">/</span>
+            <span>MVP2走查库</span>
+            <span class="sep">/</span>
+            <span class="cur">收藏夹</span>
+          </div>
+          <div class="vault">
+            <!-- 左列表 -->
+            <div class="vault-list">
+              <div class="vl-head">
+                <div class="t">收藏夹</div>
+                <div class="n">共 3 条 · 仅本人可见</div>
+              </div>
+              <div class="vl-items">
+                <div class="v-item active">
+                  <div class="vt">限流要点收藏</div>
+                  <div class="vm"><span>334 字</span><span>12-13 14:43</span><span class="shared-badge">已分享</span></div>
+                  <span class="v-acts"><span class="si-btn" title="重命名">✎</span><span class="si-btn danger" title="删除">✕</span></span>
+                </div>
+                <div class="v-item">
+                  <div class="vt">上传判重规则摘录</div>
+                  <div class="vm"><span>128 字</span><span>12-13 11:20</span></div>
+                  <span class="v-acts"><span class="si-btn" title="重命名">✎</span><span class="si-btn danger" title="删除">✕</span></span>
+                </div>
+                <div class="v-item">
+                  <div class="vt">embedding 注意事项</div>
+                  <div class="vm"><span>96 字</span><span>12-12 18:05</span></div>
+                  <span class="v-acts"><span class="si-btn" title="重命名">✎</span><span class="si-btn danger" title="删除">✕</span></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- 右详情 -->
+            <div class="vault-detail">
+              <div class="vd-head">
+                <div class="ht">
+                  <div class="t">限流要点收藏</div>
+                  <div class="meta">
+                    <span>🗂 来自会话 walkthrough_01</span>
+                    <span>🧩 3 轮 · 6 条消息</span>
+                    <span>🕒 收藏于 12-13 14:43</span>
+                  </div>
+                </div>
+                <div class="vd-actions">
+                  <button class="btn btn-share" onclick="toggleShare()">🔗 分享</button>
+                  <div class="share-pop" id="share-pop">
+                    <div class="sp-t">分享收藏<span class="sp-x" onclick="toggleShare()">×</span></div>
+                    <div class="sp-opt"><span class="sw"></span>生成只读分享链接</div>
+                    <div class="sp-opt"><span class="sw"></span>允许查看来源会话</div>
+                    <div class="sp-opt"><span class="sw"></span>有效期 7 天</div>
+                    <div class="sp-disabled">🚧 分享能力规划中：需要公开访问链接、有效期与访问权限控制（涉及匿名访问与 ACL 后端设计）。本期仅保留入口，不做实现。</div>
+                  </div>
+                </div>
+              </div>
+              <div class="vd-body">
+                <div class="flow">
+                  <div class="turn-divider"><span class="dot"></span><span class="tt"><b>第 1 轮</b> · 12-13 12:43</span><span class="ln"></span></div>
+                  <div class="msg-row user"><span class="avatar">我</span>
+                    <div class="bub-col"><span class="bub-role"><span class="who">我</span> · 12:43:00</span>
+                      <div class="bubble">限流和配额是怎么实现的？</div>
+                    </div>
+                  </div>
+                  <div class="msg-row ai"><span class="avatar">AI</span>
+                    <div class="bub-col"><span class="bub-role"><span class="who">AI</span> · 12:43:03</span>
+                      <div class="bubble md"><p>两者都收口在 <strong>PostgreSQL</strong>，没有引入 Redis：</p>
+                        <ul><li>限流：rate_limit_window 窗口表固定窗口计数，超限 429 + Retry-After</li>
+                        <li>日配额：租户 SUM 判定 + 成员留痕，扣减与写入同事务防超卖</li></ul>
+                        <blockquote>引用：[1] 架构设计-限流与配额.md</blockquote>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="turn-divider"><span class="dot"></span><span class="tt"><b>第 2 轮</b> · 12-13 12:44</span><span class="ln"></span></div>
+                  <div class="msg-row user"><span class="avatar">我</span>
+                    <div class="bub-col"><span class="bub-role"><span class="who">我</span> · 12:44:00</span>
+                      <div class="bubble">上传同名文件会怎样？</div>
+                    </div>
+                  </div>
+                  <div class="msg-row ai"><span class="avatar">AI</span>
+                    <div class="bub-col"><span class="bub-role"><span class="who">AI</span> · 12:44:03</span>
+                      <div class="bubble md"><p>带文件名的上传 <strong>doc_id = mdhash(文件名)</strong>，同名记录无论状态都判重；重传返回现状不重复入库。</p></div>
+                    </div>
+                  </div>
+                  <div class="turn-divider"><span class="dot"></span><span class="tt"><b>第 3 轮</b> · 12-13 12:45</span><span class="ln"></span></div>
+                  <div class="msg-row user"><span class="avatar">我</span>
+                    <div class="bub-col"><span class="bub-role"><span class="who">我</span> · 12:45:00</span>
+                      <div class="bubble">换 embedding 模型要注意什么？</div>
+                    </div>
+                  </div>
+                  <div class="msg-row ai"><span class="avatar">AI</span>
+                    <div class="bub-col"><span class="bub-role"><span class="who">AI</span> · 12:45:03</span>
+                      <div class="bubble md"><p>embedding 模型必须<strong>全阶段保持一致</strong>：更换会导致新旧向量不可比。</p></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="vd-foot">
+                <span class="hint">内容为收藏时的快照（只读）；删除原会话不影响本收藏。仅名称可在列表中修改。</span>
+                <button class="btn ghost">关闭预览</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="foot-note">
+    <h3>实现影响面与数值范围提案（落地前需确认）</h3>
+    <ul>
+      <li><b>数值自定义的后端契约放宽</b>（会动 Stage 3 契约，从 Literal 白名单放宽为"档位标识 | 范围内整数"）：建议范围如下表；越界仍 422。dirty-send 缺省全等策略不变。</li>
+    </ul>
+    <table>
+      <tr><th>字段</th><th>档位（保留）</th><th>自定义范围（提案）</th><th>引擎默认</th></tr>
+      <tr><td>history_turns</td><td>0 / 3 / 5 / 10</td><td>0 – 20（整数）</td><td>5 轮</td></tr>
+      <tr><td>top_k</td><td>30 / 60 / 100</td><td>10 – 200</td><td>40</td></tr>
+      <tr><td>chunk_top_k</td><td>6 / 12 / 24</td><td>1 – 50</td><td>20</td></tr>
+      <tr><td>max_total_tokens</td><td>3000 / 引擎默认 / 8000</td><td>1000 – 30000</td><td>30000</td></tr>
+    </table>
+    <ul>
+      <li><b>收藏页面化</b>：新增路由 <b>/kb/:kbId/excerpts</b>（ExcerptVault.vue，左列表 + 右详情），问答页"收藏夹"tab 改为跳转入口；弹窗版详情废弃。对话流渲染、轮次分界线、时间戳（source_msg_refs）沿用 v1 设计；快照固定格式反解 + 降级兜底不变。</li>
+      <li><b>分享 = 新功能，本期只做入口占位</b>：公开链接 + 有效期 + 权限需要匿名访问路由与 ACL 设计（excerpt 目前是纯个人资产），建议整块进 Backlog（触发条件：有真实分享需求）。UI 占位包含禁用态开关，明确传达"规划中"。</li>
+      <li><b>已分享徽标</b>：列表条目预留"已分享"状态位（本期恒不出现，仅设计占位），未来分享落地时零结构改动。</li>
+    </ul>
+  </div>
+</div>
+
+<script>
+  /* 设计稿演示交互：自定义档展开/收起 + 分享面板开关 */
+  function toggleCustom(seg, rowId) {
+    document.querySelectorAll('.custom-row').forEach(r => { if (r.id !== rowId) r.classList.remove('open'); });
+    const row = document.getElementById(rowId);
+    const willOpen = !row.classList.contains('open');
+    row.classList.toggle('open', willOpen);
+    // 同组药丸选中态互斥
+    const segs = seg.parentElement.querySelectorAll('.seg');
+    segs.forEach(s => s.classList.remove('on'));
+    if (willOpen) seg.classList.add('on');
+    if (willOpen) row.querySelector('input').focus();
+  }
+  function toggleShare() {
+    document.getElementById('share-pop').classList.toggle('open');
+  }
+</script>
+</body>
+</html>

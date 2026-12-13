@@ -1,0 +1,64 @@
+/* 对话框基础样式：原 AppDialog scoped 样式的全局化提取。
+   AppDialog / CollectDialog 等多处复用同一视觉，
+   抽到全局避免每个组件复制粘贴。类名与原型 .dialog-mask/.dialog 一致。 */
+.dialog-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(12, 27, 19, 0.45);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  z-index: 200;
+}
+
+.dialog-mask.open {
+  display: flex;
+}
+
+.dialog {
+  width: 440px;
+  max-width: calc(100vw - 40px);
+  max-height: calc(100vh - 80px);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-radius: 12px;
+  box-shadow: 0 12px 40px rgba(12, 27, 19, 0.25);
+  overflow: hidden;
+  animation: pop 0.18s ease-out;
+}
+
+@keyframes pop {
+  from {
+    transform: scale(0.96);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.dialog-head {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 16px;
+  color: var(--ink);
+}
+
+.dialog-body {
+  padding: 20px;
+  color: var(--ink);
+  font-size: 14px;
+  overflow: auto;
+}
+
+.dialog-foot {
+  padding: 12px 20px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}

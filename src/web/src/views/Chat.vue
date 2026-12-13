@@ -1,21 +1,32 @@
 <script setup lang="ts">
 /**
- * 问答页：SSE 流式逐字渲染 + 多轮会话。
+ * 问答页：SSE 流式逐字渲染 + 多轮会话 + 片段收藏 + 回答配置（MVP2）。
  *
- * - markdown 渲染：markdown-it（html 关闭）+ DOMPurify 双层防护，用户消息保持纯文本
+ * - markdown 渲染：markdown-it（html 关闭）+ DOMPurify 双层防护（utils/markdown 共享），用户消息保持纯文本
  * - 会话持久化：列表/消息来自后端 conversation_message 表，刷新可恢复；新会话本地态，
  *   首条消息发出后由 meta 事件回填 session_id
+ * - 片段收藏（MVP2）：弹窗式收藏（默认全选）→ 摘录文档（个人资产）；内容由服务端
+ *   按消息引用回读生成，前端只提交 {session_id, msg_created_at, seq}
+ * - 回答配置（MVP2）：chat-head 常驻「⚙ 回答设置」抽屉 + 组合摘要 chip，仅作用单次请求
  * - 交互细节：IME 组合回车不误发、流式期间可预输入、等待提示、复制、错误重试
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import MarkdownIt from 'markdown-it'
-import DOMPurify from 'dompurify'
-import { chatApi, sessionsApi } from '../api/chat'
+import { chatApi, sessionsApi, type ChatHistoryMessage } from '../api/chat'
 import { kbApi } from '../api/kb'
+import { excerptApi, type ExcerptMessageRef } from '../api/excerpt'
+import {
+  configChip,
+  configPayload,
+  DEFAULT_QUERY_CONFIG,
+  type QueryConfig,
+} from '../api/queryConfig'
+import { renderMd } from '../utils/markdown'
 import { useUiStore } from '../stores/ui'
 import { friendlyMessage } from '../utils/errors'
 import { toast } from '../utils/toast'
+import CollectDialog, { type CollectTurn } from '../components/CollectDialog.vue'
+import ConfigDrawer from '../components/ConfigDrawer.vue'
 
 interface ChatMsg {
   role: 'user' | 'assistant'
@@ -32,27 +43,6 @@ interface ChatSession {
   messages: ChatMsg[]
   errored: string | null // 流中错误文案（居中错误卡展示）
   loaded: boolean // 历史消息是否已从后端拉取
-}
-
-const md = new MarkdownIt({ html: false, linkify: true, breaks: true })
-
-/**
- * markdown 换行规范化（模型输出的常见形态兜底）：
- * 1. 段落升级——句末标点（。！？；）后的单换行升级为空行分段，让段落有
- *    间距不挤在一起；下一行是 markdown 块结构（标题/列表/引用/代码/表格）
- *    时不升级，避免破坏原有结构。
- * 2. 标题拆行——模型偶发把有序列表压进标题行（"### 收费规则 1. 距离条件…"），
- *    渲染时列表会被吞进 h3。在编号前补换行；正常输出不受影响。
- */
-function normalizeMd(content: string): string {
-  return content
-    .replace(/([。！？；])\n(?!\s*(?:[#>*+`~|\-]|\d+[.)]))/g, '$1\n\n')
-    .replace(/^(#{1,6}\s+[^\n]*?)\s+(\d+\.\s)/gm, '$1\n$2')
-}
-
-/** AI 回复渲染 markdown；html 关闭 + DOMPurify 兜底，用户消息不走此函数 */
-function renderMd(content: string): string {
-  return DOMPurify.sanitize(md.render(normalizeMd(content)))
 }
 
 // ---------- 引用来源标签化：把尾部 "### References" 列表从正文剥出来 ----------
@@ -99,6 +89,13 @@ let seq = 0
 const activeSession = computed(
   () => sessions.value.find((s) => s.key === activeKey.value) ?? null,
 )
+
+// ---------- 侧栏：会话列表（收藏夹已页面化 → 路由 /kb/:kbId/excerpts，MVP2R v2） ----------
+
+// ---------- 回答配置（MVP2 方案 B：抽屉 + 组合摘要 chip，仅作用单次请求） ----------
+const cfgDrawerOpen = ref(false)
+const queryCfg = ref<QueryConfig>({ ...DEFAULT_QUERY_CONFIG })
+const cfgChip = computed(() => configChip(queryCfg.value))
 
 // ---------- 知识库上下文（直接刷新 URL 进入时兜底，与 Documents.vue 同款） ----------
 async function ensureKb() {
@@ -253,6 +250,7 @@ async function dispatch(sess: ChatSession, q: string, opts: { resend?: boolean }
         },
       },
       abortCtrl.value.signal,
+      configPayload(queryCfg.value),
     )
     streamDone = true
     await drainDone // 排空剩余缓冲后收尾
@@ -324,6 +322,81 @@ async function copyMsg(m: ChatMsg) {
   }
 }
 
+// ---------- 片段收藏（MVP2）：弹窗式收藏，内容由服务端按引用回读 ----------
+const collectOpen = ref(false)
+const collectTurns = ref<CollectTurn[]>([])
+const collectSessionId = ref('')
+
+/**
+ * 打开收藏弹窗。轮次数据以服务端回读为准（GET sessions/{id}/messages）：
+ * 前端本地消息没有 created_at，而摘录引用必须按服务端时间定位；
+ * 重拉一次天然覆盖流式新消息与历史消息。生成中的轮次不进弹窗。
+ */
+async function openCollect() {
+  const s = activeSession.value
+  if (!s || s.messages.length === 0) {
+    toast('当前会话没有内容可收藏', 'warn')
+    return
+  }
+  if (streaming.value) {
+    toast('生成进行中，请稍后再收藏', 'warn')
+    return
+  }
+  if (!s.id) {
+    toast('该会话还没有服务端记录，请先完成一次提问', 'warn')
+    return
+  }
+  try {
+    const msgs: ChatHistoryMessage[] = await sessionsApi.messages(kbId, s.id)
+    const turns: CollectTurn[] = []
+    for (let i = 0; i < msgs.length; i++) {
+      if (msgs[i].role !== 'user') continue
+      const ai =
+        msgs[i + 1] && msgs[i + 1].role === 'assistant' ? msgs[i + 1] : null
+      turns.push({ turn: turns.length, user: msgs[i], ai })
+      if (ai) i++
+    }
+    collectTurns.value = turns
+    collectSessionId.value = s.id
+    collectOpen.value = true
+  } catch (err) {
+    toast(friendlyMessage(err), 'err')
+  }
+}
+
+/** 勾选轮次 → 消息引用（seq 为选中消息的全局顺序，仅排序展示用） */
+function buildRefs(selectedTurns: number[]): ExcerptMessageRef[] {
+  const refs: ExcerptMessageRef[] = []
+  let seqN = 0
+  for (const t of selectedTurns) {
+    const turn = collectTurns.value[t]
+    if (!turn) continue
+    for (const m of [turn.user, turn.ai]) {
+      if (!m) continue
+      refs.push({
+        session_id: collectSessionId.value,
+        msg_created_at: m.created_at,
+        seq: seqN++,
+      })
+    }
+  }
+  return refs
+}
+
+/** 完成收藏：直接落库（默认标题，无预览步骤）→ toast + 切到收藏夹 */
+async function doCollect(selectedTurns: number[]) {
+  try {
+    await excerptApi.create(kbId, { messages: buildRefs(selectedTurns) })
+    toast('已存入收藏夹，可在列表中重命名或删除')
+    collectOpen.value = false
+    // 收藏夹已页面化（MVP2R v2）：保存后跳转收藏页（左列表 + 右详情 + 分享入口）
+    router.push({ name: 'vault', params: { kbId } })
+  } catch (err) {
+    // 上限/越界等后端拦截（400/422）在此展示错误提示
+    toast(friendlyMessage(err), 'err')
+  }
+}
+
 // ---------- 输入区：多行 textarea 自动增高（上限 160px） ----------
 const inputEl = ref<HTMLTextAreaElement | null>(null)
 
@@ -354,39 +427,64 @@ onBeforeUnmount(() => abortCtrl.value?.abort())
 
 <template>
   <div class="chat-layout">
-    <!-- 会话历史 -->
+    <!-- 会话历史 / 收藏夹 -->
     <aside class="session-col">
       <div class="col-head">会话历史</div>
-      <div class="session-list">
-        <div
-          v-for="s in sessions"
-          :key="s.key"
-          class="session-item"
-          role="button"
-          tabindex="0"
-          :class="{ active: s.key === activeKey }"
-          :aria-label="`切换到会话：${s.title}`"
-          @click="switchSession(s)"
-          @keydown.enter.prevent="switchSession(s)"
+      <div class="session-filter" role="tablist">
+        <button
+          type="button"
+          class="on"
+          role="tab"
+          aria-selected="true"
         >
-          {{ s.title }}
-        </div>
-        <div v-if="sessions.length === 0" class="session-empty">还没有会话记录</div>
-      </div>
-      <div class="col-foot">
-        <button class="btn btn-plain" style="width: 100%; justify-content: center" aria-label="新建会话" @click="newSession">
-          <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14" /></svg>
-          新会话
+          会话
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-label="打开收藏夹页面"
+          @click="router.push({ name: 'vault', params: { kbId } })"
+        >
+          收藏夹 ↗
         </button>
       </div>
+      <div class="session-list">
+          <div
+            v-for="s in sessions"
+            :key="s.key"
+            class="session-item"
+            role="button"
+            tabindex="0"
+            :class="{ active: s.key === activeKey }"
+            :aria-label="`切换到会话：${s.title}`"
+            @click="switchSession(s)"
+            @keydown.enter.prevent="switchSession(s)"
+          >
+            {{ s.title }}
+          </div>
+          <div v-if="sessions.length === 0" class="session-empty">还没有会话记录</div>
+        </div>
+        <div class="col-foot">
+          <button class="btn btn-plain" style="width: 100%; justify-content: center" aria-label="新建会话" @click="newSession">
+            <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14" /></svg>
+            新会话
+          </button>
+        </div>
     </aside>
 
     <!-- 聊天主区 -->
     <div class="chat-main">
       <div class="chat-head">
         <span class="t">{{ kbName || '…' }}</span>
-        <!-- <span class="tag tag-info tag-mono">RAG · 流式</span> -->
+        <!-- MVP2：当前组合摘要 chip 常驻顶栏（绿色），无需打开抽屉即可确认 -->
+        <span class="cfg-chip" :title="cfgChip">{{ cfgChip }}</span>
         <span class="head-spacer"></span>
+        <!-- MVP2：chat-head 常驻按钮（方案 B 视觉动线必经处，永不消失） -->
+        <button class="btn btn-sm btn-plain" aria-label="打开回答设置抽屉" @click="cfgDrawerOpen = true">
+          <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>
+          回答设置
+        </button>
+        <button class="btn btn-sm btn-plain" aria-label="收藏当前会话轮次" @click="openCollect">收藏</button>
         <button class="btn btn-sm btn-plain" aria-label="返回知识库列表" @click="router.push('/')">切换知识库</button>
       </div>
 
@@ -472,6 +570,17 @@ onBeforeUnmount(() => abortCtrl.value?.abort())
         </div>
       </div>
     </div>
+
+    <!-- MVP2：收藏弹窗（默认全选 + 全选/反选/单选/完成） -->
+    <CollectDialog
+      v-model:open="collectOpen"
+      :turns="collectTurns"
+      @confirm="doCollect"
+      @close="collectOpen = false"
+    />
+
+    <!-- MVP2：回答设置抽屉（方案 B）+ 组合摘要即时生效 -->
+    <ConfigDrawer v-model:open="cfgDrawerOpen" v-model:cfg="queryCfg" />
   </div>
 </template>
 
