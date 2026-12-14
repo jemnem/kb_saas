@@ -8,6 +8,12 @@ export interface GraphNode {
   description: string
   file_path: string
   degree: number
+  /** 复合权重：二跳内可达实体数（一跳邻居 ∪ 二跳可达，去重、不含自身） */
+  branch_weight: number
+  /** 二跳内最长链长（0 / 1 / 2） */
+  chain_depth: number
+  /** doc 模式专属：来自其他文档的边界实体（前端暗态渲染） */
+  boundary?: boolean
 }
 
 /** 图谱边（关系）。关系类型 = keywords，引擎无独立 type 字段。 */
@@ -30,9 +36,11 @@ export interface GraphData {
 }
 
 export const graphApi = {
-  /** 总览：按关联度倒序取前 limit 个实体及其之间的边 */
-  overview: (kbId: string, limit = 50) =>
-    request<GraphData>(`/kb/${kbId}/graph/overview?limit=${limit}`),
+  /** 总览：默认按复合权重 Top N；传 doc 时进入按文档入口模式 */
+  overview: (kbId: string, limit = 10, doc?: string) =>
+    request<GraphData>(
+      `/kb/${kbId}/graph/overview?limit=${limit}${doc ? `&doc=${encodeURIComponent(doc)}` : ''}`,
+    ),
 
   /** 展开某实体的邻居子图（实体名可能含 / # 等字符，必须走查询参数；层级 1~3 可调） */
   expand: (kbId: string, label: string, depth: 1 | 2 | 3, limit = 100) =>

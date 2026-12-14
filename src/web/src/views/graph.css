@@ -125,6 +125,23 @@
   background: rgba(255, 255, 255, 0.14);
   color: #fff;
 }
+/* 按文档入口下拉（工具栏最左） */
+.gt-select {
+  font-size: 12px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(255, 255, 255, 0.85);
+  backdrop-filter: blur(6px);
+  max-width: 190px;
+  cursor: pointer;
+  outline: none;
+}
+.gt-select option {
+  background: #10141f;
+  color: #c9d5ee;
+}
 
 /* ---------- 操作提示 ---------- */
 .graph-hint {
@@ -220,6 +237,16 @@
 }
 .gp-close:hover {
   color: #fff;
+}
+/* doc 模式边界实体说明行 */
+.gp-boundary-note {
+  font-size: 11.5px;
+  color: rgba(255, 233, 184, 0.9);
+  background: rgba(255, 233, 184, 0.08);
+  border: 1px solid rgba(255, 233, 184, 0.28);
+  border-radius: 6px;
+  padding: 5px 9px;
+  margin-top: 8px;
 }
 .gp-title {
   font-family: var(--font-display);

@@ -17,6 +17,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { graphApi, type GraphData } from '../api/graph'
+import { documentsApi, type DocListItem } from '../api/documents'
 import { kbApi } from '../api/kb'
 import { useUiStore } from '../stores/ui'
 import { friendlyMessage } from '../utils/errors'
@@ -29,6 +30,7 @@ interface CanvasNode {
   description: string
   filePath: string
   degree: number
+  boundary: boolean // doc 模式：来自其他文档的边界实体（暗态渲染）
   r: number // 星形外接半径（基础档）
   x: number
   y: number
@@ -58,6 +60,7 @@ interface PanelNode {
   kind: 'node'
   id: string
   degree: number
+  boundary: boolean
   description: string
   filePath: string
   rels: { edgeIndex: number; keywords: string; dir: string; otherId: string }[]
@@ -79,7 +82,7 @@ type PanelData = PanelNode | PanelEdge
 // ---------- 常量 ----------
 
 const MAX_NODES = 300 // 画布节点上限（超过提示缩小范围）
-const OVERVIEW_LIMIT = 50 // 总览实体数（接口默认值）
+const OVERVIEW_LIMIT = 10 // 总览实体数（展现规则定稿：默认按复合权重 Top 10）
 const ZOOM_MIN = 0.35
 const ZOOM_MAX = 2.6
 
@@ -608,6 +611,7 @@ function mergeGraph(data: GraphData, seed: CanvasNode | null): { addedNodes: num
       description: raw.description ?? '',
       filePath: raw.file_path ?? '',
       degree: deg,
+      boundary: raw.boundary === true,
       // 星形外接半径：旧圆形的 ~0.6（10→6、18→11、3.2→1.9），sqrt 收敛防爆
       r: 6 + Math.min(11, 1.9 * Math.sqrt(deg)),
       x,
@@ -687,6 +691,7 @@ function selectNode(id: string, opts: { focus?: boolean; pulse?: boolean } = {})
     kind: 'node',
     id: n.id,
     degree: n.degree,
+    boundary: n.boundary,
     description: n.description,
     filePath: n.filePath,
     rels,
@@ -1187,8 +1192,10 @@ function drawNode(c: CanvasRenderingContext2D, n: CanvasNode, ts: number) {
   // 选中/悬停放大 ~1.6 倍：缓动逼近目标值，「点谁谁突出」
   n.sc += ((selected || hovered ? 1.6 : 1) - n.sc) * 0.22
   const breathe = 1 + Math.sin(ts * 0.0022 + n.tw) * 0.06
-  const r = Math.max(1.2, n.r * ap * cam.k * breathe) * n.sc
-  c.globalAlpha = dim ? PAL.dim : 1
+  // doc 模式边界实体：暗态 alpha ~0.35、半径 ×0.8（选中时提亮给出反馈）
+  const boundaryAlpha = n.boundary ? (selected ? 0.8 : 0.35) : 1
+  const r = Math.max(1.2, n.r * ap * cam.k * breathe) * n.sc * (n.boundary ? 0.8 : 1)
+  c.globalAlpha = boundaryAlpha * (dim ? PAL.dim : 1)
   // 光晕：选中用动态径向渐变（原型 halo 峰值 0.5），其余用缓存精灵（0.28 同原型常态值）
   if (selected) {
     const halo = c.createRadialGradient(p.x, p.y, r * 0.4, p.x, p.y, r * 2.8)
@@ -1213,7 +1220,6 @@ function drawNode(c: CanvasRenderingContext2D, n: CanvasNode, ts: number) {
   c.moveTo(p.x, p.y - l)
   c.lineTo(p.x, p.y + l)
   c.stroke()
-  // 星形本体：translate/rotate/scale 复用缓存 Path2D；辉光节点少时逐点开、多时交给精灵
   // 星形本体：translate/rotate 复用缓存 Path2D（路径外接半径已是 r，不得再 scale）
   c.save()
   c.translate(p.x, p.y)
@@ -1330,41 +1336,90 @@ async function ensureKb() {
   }
 }
 
-async function loadOverview() {
+/** 文档入口（按文档视图定稿）：下拉选项与当前选中的文档路径 */
+const docFilter = ref('')
+const docOptions = ref<DocListItem[]>([])
+
+async function loadDocOptions() {
+  try {
+    const list = await documentsApi.list(kbId)
+    docOptions.value = list.filter((d) => d.file_path) // 无路径的文档无法匹配实体 file_path，不进下拉
+  } catch {
+    docOptions.value = [] // 静默降级：下拉只有「全部实体」
+  }
+}
+
+/** 清场：重绘总览 / 文档视图前的画布复位（含层级筛选原点与选中态） */
+function resetCanvasData() {
+  nodes.length = 0
+  byId.clear()
+  edges.length = 0
+  edgeKeys.clear()
+  originId = null
+  depthHidden.clear()
+  sel = null
+  neighbors = new Set<string>()
+  panel.value = null
+}
+
+/** 绘制一批总览数据：清场 → 合并 → 预收敛 → 静止居中 */
+function renderOverviewData(data: GraphData) {
+  emptyState.value = false
+  resetCanvasData()
+  mergeGraph(data, null)
+  precomputeLayout()
+  alpha = 0 // 预计算已收敛，保持静止
+  fitView(true)
+}
+
+async function loadOverview(initial = false) {
   loading.value = true
   errorMsg.value = null
   try {
     const data = await graphApi.overview(kbId, OVERVIEW_LIMIT)
     loading.value = false
-    if (!data.total_nodes) {
+    if (!data.nodes.length) {
       emptyState.value = true
       syncStats(data)
       return
     }
-    emptyState.value = false
-    // 溯源跳转直达：跳过总览渲染（隔离定位会替换画布，无需先画 50 节点再清掉）
-    if (focusLabel.value) {
+    // 溯源跳转直达：跳过总览渲染（隔离定位会替换画布，无需先画总览再清掉）。
+    // 仅首次进入生效——用户手动切回「全部实体」时不重放 ?focus= 逻辑
+    if (initial && focusLabel.value) {
       loading.value = false
       void focusFromRoute()
       return
     }
-    nodes.length = 0
-    byId.clear()
-    edges.length = 0
-    edgeKeys.clear()
-    originId = null
-    depthHidden.clear()
-    sel = null
-    neighbors = new Set<string>()
-    panel.value = null
-    mergeGraph(data, null)
-    precomputeLayout()
-    alpha = 0 // 预计算已收敛，保持静止
-    fitView(true)
+    renderOverviewData(data)
   } catch (err) {
     loading.value = false
     errorMsg.value = friendlyMessage(err)
   }
+}
+
+/** 按文档入口重载总览：doc 精确匹配 + 跨文档边界邻居（后端定稿口径），不走 ?focus= */
+async function loadDocOverview() {
+  loading.value = true
+  errorMsg.value = null
+  try {
+    const data = await graphApi.overview(kbId, OVERVIEW_LIMIT, docFilter.value)
+    loading.value = false
+    if (!data.nodes.length) {
+      emptyState.value = true
+      syncStats(data)
+      toast('该文档暂无实体', 'warn')
+      return
+    }
+    renderOverviewData(data)
+  } catch (err) {
+    loading.value = false
+    errorMsg.value = friendlyMessage(err)
+  }
+}
+
+function onDocChange(ev: Event) {
+  docFilter.value = (ev.target as HTMLSelectElement).value
+  void (docFilter.value ? loadDocOverview() : loadOverview())
 }
 
 onMounted(async () => {
@@ -1375,7 +1430,8 @@ onMounted(async () => {
   bindEvents()
   rafId = requestAnimationFrame(loop)
   void ensureKb()
-  await loadOverview()
+  void loadDocOptions() // 文档下拉与总览并行加载，失败静默降级
+  await loadOverview(true)
 })
 
 function bindEvents() {
@@ -1415,7 +1471,7 @@ onBeforeUnmount(() => {
     </div>
     <div v-else-if="errorMsg" class="graph-state">
       <p>{{ errorMsg }}</p>
-      <button class="btn btn-plain btn-sm" @click="loadOverview">重试</button>
+      <button class="btn btn-plain btn-sm" @click="loadOverview()">重试</button>
     </div>
     <div v-else-if="emptyState" class="graph-state">
       <p class="graph-state-main">上传文档后，这里会展示知识图谱</p>
@@ -1426,6 +1482,13 @@ onBeforeUnmount(() => {
 
     <!-- 工具栏 -->
     <div class="graph-toolbar">
+      <!-- 按文档入口（定稿）：首项「全部实体」= 权重总览；选项为文档路径 -->
+      <select class="gt-select" :value="docFilter" title="按文档过滤图谱" @change="onDocChange">
+        <option value="">全部实体</option>
+        <option v-for="d in docOptions" :key="d.id" :value="d.file_path ?? ''">
+          {{ d.display_name || d.file_path }}
+        </option>
+      </select>
       <button class="gt-btn" title="搜索实体" @click="toggleSearch">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="11" cy="11" r="7" />
@@ -1489,6 +1552,7 @@ onBeforeUnmount(() => {
     <div class="graph-panel" :class="{ open: panel !== null }">
       <button class="gp-close" @click="clearSelection()">×</button>
       <template v-if="panel && panel.kind === 'node'">
+        <div v-if="panel.boundary" class="gp-boundary-note">来自其他文档的关联实体</div>
         <div class="gp-title">{{ panel.id }}</div>
         <div class="gp-tags">
           <span class="tag">关联 {{ panel.degree }} 条</span>

@@ -19,13 +19,14 @@ router = APIRouter(prefix="/kb", tags=["graph"])
 
 @router.get("/{kb_id}/graph/overview")
 async def graph_overview(
-    limit: int = Query(default=50, ge=20, le=1000, description="总览实体数（D3 默认 50）"),
+    limit: int = Query(default=10, ge=1, le=1000, description="总览实体数（默认按复合权重 Top 10）"),
+    doc: str | None = Query(None, max_length=512, description="文档路径原文精确匹配；提供时进入按文档入口模式"),
     scope: TenantScope = Depends(tenant_workspace),
     registry: RagRegistry = Depends(get_registry),
 ) -> dict:
-    """总览：关联度最高的前 N 个实体及其之间的边。"""
+    """总览：默认按复合权重（二跳域宽 → 链长 → 关联度）取前 N；doc 模式按文档取实体 + 跨文档边界邻居。"""
     rag = await registry.get(scope.workspace)
-    return await graph_service.overview(rag, get_pool(), scope.workspace, limit)
+    return await graph_service.overview(rag, get_pool(), scope.workspace, limit, doc)
 
 
 @router.get("/{kb_id}/graph/expand")

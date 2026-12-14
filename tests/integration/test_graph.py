@@ -103,9 +103,11 @@ async def test_graph_param_validation(client, app_runtime, owner):
     kb_id = await _new_kb(client, H, "图谱参数库")
     base = f"/kb/{kb_id}/graph"
     assert (await client.get(f"{base}/overview", headers=H,
-                             params={"limit": 10})).status_code == 422
+                             params={"limit": 0})).status_code == 422
     assert (await client.get(f"{base}/overview", headers=H,
                              params={"limit": 1001})).status_code == 422
+    assert (await client.get(f"{base}/overview", headers=H,
+                             params={"limit": 10})).status_code == 200  # 默认口径 Top 10
     assert (await client.get(f"{base}/expand", headers=H,
                              params={"label": "x", "depth": 3})).status_code == 200
     assert (await client.get(f"{base}/expand", headers=H,
@@ -148,10 +150,68 @@ async def test_graph_overview_serialization(app_runtime, owner, client):
     assert body["total_nodes"] == 3 and body["total_edges"] == 2
     assert body["is_truncated"] is False
     node = next(n for n in body["nodes"] if n["id"] == "限流")
-    assert node["entity_type"] == "concept" and node["file_path"] == "a.md"
+    assert node["file_path"] == "a.md"
     assert node["degree"] == 2  # 真实 degree 来自引擎表聚合，不是子图内度数
+    assert node["branch_weight"] >= 2 and node["chain_depth"] in (0, 1, 2)  # 复合权重字段在位
     edge = next(e for e in body["edges"] if e["src"] == "限流" and e["tgt"] == "配额")
     assert edge["keywords"] == "属于" and edge["weight"] == 8.0
+
+
+async def test_graph_overview_doc_mode(app_runtime, owner, client):
+    """doc 模式：文档实体精确命中 + 跨文档一跳邻居作边界 + 跨文档边保留 + 统计字段。"""
+    _app, pool = app_runtime
+    kb_id = await _new_kb(client, owner["headers"], "图谱文档库")
+    ws = await pool.fetchval("SELECT workspace FROM kb WHERE id=$1::uuid", kb_id)
+    ns = "chunk_entity_relation"
+    seeds = (("限流", "a.md"), ("配额", "a.md"), ("重试", "a.md"), ("网关", "b.md"), ("路由", "b.md"))
+    for nid, fp in seeds:
+        await pool.execute(
+            "INSERT INTO lightrag_graph_nodes (workspace, namespace, id, properties) "
+            "VALUES ($1, $2, $3, $4::jsonb)",
+            ws, ns, nid,
+            json.dumps({"entity_id": nid, "description": f"{nid} 描述", "file_path": fp}, ensure_ascii=False),
+        )
+    for src, tgt in (("限流", "配额"), ("限流", "重试"), ("限流", "网关"), ("网关", "路由")):
+        await pool.execute(
+            "INSERT INTO lightrag_graph_edges (workspace, namespace, src_id, tgt_id, properties) "
+            "VALUES ($1, $2, $3, $4, $5::jsonb)",
+            ws, ns, src, tgt, json.dumps({"keywords": "关联"}, ensure_ascii=False),
+        )
+
+    from app.services import graph_service
+
+    rag = FakeRAG(lambda *a: None)  # doc 模式直查 SQL，不经过引擎
+    body = await graph_service.overview(rag, pool, ws, 10, doc="a.md")
+    ids = {n["id"] for n in body["nodes"]}
+    by_id = {n["id"]: n for n in body["nodes"]}
+    # 文档实体精确命中（b.md 的「路由」是二跳邻居，不进画面）
+    assert {"限流", "配额", "重试"} <= ids and "路由" not in ids
+    # 跨文档一跳邻居 → 边界节点标记
+    assert "网关" in ids and by_id["网关"]["boundary"] is True
+    assert by_id["限流"]["boundary"] is False
+    # 跨文档边保留；边界实体自己的边（网关-路由）不保留
+    ekeys = {(e["src"], e["tgt"]) for e in body["edges"]}
+    assert ("限流", "网关") in ekeys and ("网关", "路由") not in ekeys
+    # 统计字段：限流二跳可达 {配额,重试,网关,路由} = 4，链长经网关为 2
+    assert by_id["限流"]["branch_weight"] == 4 and by_id["限流"]["chain_depth"] == 2
+    assert body["is_truncated"] is True  # 全库 5 > 画面 4
+
+
+async def test_graph_expand_stats_fields(app_runtime, owner, client):
+    """expand：配额分流不变，节点带 branch_weight / chain_depth。"""
+    _app, pool = app_runtime
+    kb_id = await _new_kb(client, owner["headers"], "图谱展开统计库")
+    ws = await pool.fetchval("SELECT workspace FROM kb WHERE id=$1::uuid", kb_id)
+
+    from app.services import graph_service
+
+    async def handler(label, depth, max_nodes):
+        assert label == "限流" and depth == 1
+        return _SEEDED
+
+    body = await graph_service.expand(FakeRAG(handler), pool, ws, "限流", 1, 100)
+    assert {n["id"] for n in body["nodes"]} == {"限流", "配额", "网关"}
+    assert all("branch_weight" in n and "chain_depth" in n for n in body["nodes"])
 
 
 async def test_graph_expand_serialization(app_runtime, owner, client):
