@@ -1,4 +1,4 @@
-"""认证路由：注册（隐式租户）/ 登录 / 刷新 / 当前用户。
+"""认证路由：注册（隐式租户）/ 登录 / 刷新 / 当前用户 / 忘记密码重置（MVP5）。
 
 规则：
 - 入参一律 Pydantic 边界校验（长度/格式），不信任客户端数据。
@@ -13,11 +13,10 @@
 
 from __future__ import annotations
 
-import re
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Request, Response, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field
 
 from app.auth.deps import CurrentUser, current_user
 from app.auth.jwt import (
@@ -31,25 +30,42 @@ from app.errors import UnauthorizedError
 from app.logging import get_logger
 from app.repos import user_repo
 from app.security import password_hasher
+from app.services import email_code_service
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
-
-_USERNAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
 
 
 # ---------- 请求/响应模型（边界校验只在这里做） ----------
 
 
+class EmailCodeIn(BaseModel):
+    email: EmailStr = Field(max_length=254)
+
+
+class EmailCodeOut(BaseModel):
+    message: str
+
+
 class RegisterIn(BaseModel):
+    # MVP4 起邮箱是唯一登录账号，注册必须携带邮箱验证码（两步式，设计方案 D4）
+    email: EmailStr = Field(max_length=254)
+    code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
     username: str = Field(min_length=3, max_length=32, pattern=r"^[a-zA-Z0-9_-]+$")
     # 明文密码只在内存存在数百毫秒（够算一次哈希），永不落库/进日志
     password: str = Field(min_length=8, max_length=64)
 
 
 class LoginIn(BaseModel):
-    username: str = Field(min_length=1, max_length=32)
+    email: EmailStr = Field(max_length=254)
     password: str = Field(min_length=1, max_length=64)
+
+
+class PasswordResetIn(BaseModel):
+    """MVP5 忘记密码：邮箱 + 验证码 + 新密码（8-64，与注册口径一致）。"""
+    email: EmailStr = Field(max_length=254)
+    code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+    new_password: str = Field(min_length=8, max_length=64)
 
 
 class RefreshIn(BaseModel):
@@ -75,6 +91,7 @@ def _set_refresh_cookie(response: Response, raw: str) -> None:
 
 class UserOut(BaseModel):
     id: str
+    email: str
     username: str
     role: str
     tenant_id: str
@@ -97,15 +114,79 @@ class RefreshedOut(BaseModel):
 # ---------- 接口 ----------
 
 
+def _client_ip(request: Request) -> str:
+    """取发码请求来源 IP。
+
+    X-Forwarded-For 仅在 prod（部署于可信反代之后）信任——直连场景下该头
+    可被客户端任意伪造，轮换伪造 IP 即绕过发码限频；dev 直连一律用真实
+    连接地址。
+    """
+    if settings.app_env == "prod":
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+@router.post("/email/code", response_model=EmailCodeOut)
+async def request_email_code(body: EmailCodeIn, request: Request) -> EmailCodeOut:
+    """发送注册验证码。
+
+    防枚举：成功与"邮箱已注册"返回同一句文案；频控（IP 限频/60s 重发/
+    每日上限）由服务层抛 429。email 落库统一小写。
+    """
+    await email_code_service.send_register_code(
+        get_pool(), body.email.lower(), _client_ip(request)
+    )
+    return EmailCodeOut(message=email_code_service.MSG_CODE_SENT)
+
+
 @router.post("/register", response_model=TokenPairOut, status_code=status.HTTP_201_CREATED)
 async def register(body: RegisterIn, response: Response) -> TokenPairOut:
-    """注册即建默认租户（隐式租户模式），注册者是 owner，直接返回令牌对。"""
+    """验证码注册（成功即登录）：消费验证码 + 建租户 + 建用户同事务。
+
+    注册即建默认租户（隐式租户模式），注册者是 owner，直接返回令牌对；
+    access 进内存、refresh 走 HttpOnly Cookie（与登录同一条令牌路径）。
+    """
     pool = get_pool()
-    user = await user_repo.create_user_with_tenant(
+    user = await email_code_service.register(
         pool,
+        email=body.email.lower(),
+        code=body.code,
         username=body.username,
-        password_hash=password_hasher.hash(body.password),
-        tenant_name=f"{body.username}的默认空间",
+        password=body.password,
+    )
+    tokens = await _issue_tokens(pool, user)
+    _set_refresh_cookie(response, tokens.refresh_token)
+    return tokens
+
+
+@router.post("/password/reset/code", response_model=EmailCodeOut)
+async def request_password_reset_code(body: EmailCodeIn, request: Request) -> EmailCodeOut:
+    """发送密码重置验证码（MVP5）。
+
+    防枚举方向与注册相反：只给已注册邮箱发码，未注册静默返回统一文案
+    （不泄露注册状态 + 防任意邮箱轰炸）。频控由服务层抛 429。
+    """
+    await email_code_service.send_reset_code(
+        get_pool(), body.email.lower(), _client_ip(request)
+    )
+    return EmailCodeOut(message=email_code_service.MSG_RESET_CODE_SENT)
+
+
+@router.post("/password/reset", response_model=TokenPairOut)
+async def reset_password(body: PasswordResetIn, response: Response) -> TokenPairOut:
+    """验证码重置密码（MVP5）：成功 = 消费码 + 改密码 + 吊销全部旧会话（同事务）。
+
+    返回新令牌对并写 refresh Cookie（自动登录）；旧 access 令牌未吊销但旧
+    refresh 已全下线，且新令牌对立即可用。未注册邮箱无活跃码 → 400 统一文案。
+    """
+    pool = get_pool()
+    user = await email_code_service.reset_password(
+        pool,
+        email=body.email.lower(),
+        code=body.code,
+        new_password=body.new_password,
     )
     tokens = await _issue_tokens(pool, user)
     _set_refresh_cookie(response, tokens.refresh_token)
@@ -115,13 +196,13 @@ async def register(body: RegisterIn, response: Response) -> TokenPairOut:
 @router.post("/login", response_model=TokenPairOut)
 async def login(body: LoginIn, response: Response) -> TokenPairOut:
     pool = get_pool()
-    user = await user_repo.get_user_by_username(pool, body.username)
+    user = await user_repo.get_user_by_email(pool, body.email.lower())
     if user is None:
-        # 用户不存在也做一次哈希校验：响应耗时与"密码错"对齐，堵用户名枚举
+        # 用户不存在也做一次哈希校验：响应耗时与"密码错"对齐，堵邮箱枚举
         password_hasher.verify(body.password, _DUMMY_HASH)
-        raise UnauthorizedError("用户名或密码错误")
+        raise UnauthorizedError("邮箱或密码错误")
     if not password_hasher.verify(body.password, user["password_hash"]):
-        raise UnauthorizedError("用户名或密码错误")
+        raise UnauthorizedError("邮箱或密码错误")
     tokens = await _issue_tokens(pool, user)
     _set_refresh_cookie(response, tokens.refresh_token)
     return tokens
@@ -173,6 +254,7 @@ async def refresh(
 async def me(user: CurrentUser = Depends(current_user)) -> UserOut:
     return UserOut(
         id=user.id,
+        email=user.email,
         username=user.username,
         role=user.role,
         tenant_id=user.tenant_id,
@@ -198,6 +280,7 @@ async def _issue_tokens(pool, user) -> TokenPairOut:
         refresh_token=raw,
         user=UserOut(
             id=str(full["id"]),
+            email=full["email"],
             username=full["username"],
             role=full["role"],
             tenant_id=str(full["tenant_id"]),

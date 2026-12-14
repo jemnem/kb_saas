@@ -76,6 +76,22 @@ class Settings:
     quota_upload_per_day: int = field(default=50)
     rate_limit_query_per_minute: int = field(default=10)
     rate_limit_upload_per_minute: int = field(default=30)
+    # SMTP 发信（注册验证码）：飞书企业邮箱；host/user/password 留空则回落控制台 mock
+    smtp_host: str = field(default="")
+    smtp_port: int = field(default=465)
+    smtp_user: str = field(default="")
+    smtp_password: str = field(default="")
+    smtp_sender: str = field(default="")
+    smtp_sender_name: str = field(default="KB SaaS")
+
+    # 邮箱验证码（MVP4）：有效期/错码上限/重发间隔/每日上限/IP 限频
+    email_code_ttl_minutes: int = field(default=10)
+    email_code_max_attempts: int = field(default=5)
+    email_code_resend_seconds: int = field(default=60)
+    email_code_daily_limit: int = field(default=5)
+    rate_limit_email_code_per_minute: int = field(default=5)
+    # 验证码明文落 debug 列（dev smoke/e2e 取码用）：非 dev 环境强制无效
+    email_code_debug_plaintext: bool = field(default=False)
 
 
 def _get(key: str, default: str | None = None) -> str:
@@ -125,6 +141,18 @@ def load_settings() -> Settings:
         quota_upload_per_day=int(_get("QUOTA_UPLOAD_PER_DAY", "50")),
         rate_limit_query_per_minute=int(_get("RATE_LIMIT_QUERY_PER_MINUTE", "10")),
         rate_limit_upload_per_minute=int(_get("RATE_LIMIT_UPLOAD_PER_MINUTE", "30")),
+        smtp_host=_get("SMTP_HOST", ""),
+        smtp_port=int(_get("SMTP_PORT", "465")),
+        smtp_user=_get("SMTP_USER", ""),
+        smtp_password=_get("SMTP_PASSWORD", ""),
+        smtp_sender=_get("SMTP_SENDER", ""),
+        smtp_sender_name=_get("SMTP_SENDER_NAME", "KB SaaS"),
+        email_code_ttl_minutes=int(_get("EMAIL_CODE_TTL_MINUTES", "10")),
+        email_code_max_attempts=int(_get("EMAIL_CODE_MAX_ATTEMPTS", "5")),
+        email_code_resend_seconds=int(_get("EMAIL_CODE_RESEND_SECONDS", "60")),
+        email_code_daily_limit=int(_get("EMAIL_CODE_DAILY_LIMIT", "5")),
+        rate_limit_email_code_per_minute=int(_get("RATE_LIMIT_EMAIL_CODE_PER_MINUTE", "5")),
+        email_code_debug_plaintext=_get("EMAIL_CODE_DEBUG_PLAINTEXT", "").lower() in ("1", "true", "yes"),
     )
 
 

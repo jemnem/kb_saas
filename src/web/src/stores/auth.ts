@@ -24,13 +24,19 @@ export const useAuthStore = defineStore('auth', {
   },
 
   actions: {
-    async login(username: string, password: string) {
-      const pair = await authApi.login(username, password)
+    async login(email: string, password: string) {
+      const pair = await authApi.login(email, password)
       this._adopt(pair)
     },
 
-    async register(username: string, password: string) {
-      const pair = await authApi.register(username, password)
+    async register(payload: { email: string; code: string; username: string; password: string }) {
+      const pair = await authApi.register(payload)
+      this._adopt(pair)
+    },
+
+    /** 忘记密码重置（MVP5）：成功即自动登录，旧会话已被服务端全端下线 */
+    async resetPassword(payload: { email: string; code: string; new_password: string }) {
+      const pair = await authApi.resetPassword(payload)
       this._adopt(pair)
     },
 

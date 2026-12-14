@@ -17,8 +17,14 @@ PASSWORD = "passw0rd123"
 
 
 async def _register(client: httpx.AsyncClient) -> dict:
+    from tests.conftest import TEST_CODE, request_email_code
+
+    name = f"m_{uuid.uuid4().hex[:10]}"
+    email = f"{name}@example.org"
+    await request_email_code(client, email)
     r = await client.post(
-        "/auth/register", json={"username": f"m_{uuid.uuid4().hex[:10]}", "password": PASSWORD}
+        "/auth/register",
+        json={"email": email, "code": TEST_CODE, "username": name, "password": PASSWORD},
     )
     assert r.status_code == 201, r.text
     return {"headers": {"Authorization": f"Bearer {r.json()['access_token']}"}}

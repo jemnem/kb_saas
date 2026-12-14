@@ -11,6 +11,8 @@ import uuid
 import httpx
 import pytest
 
+from tests.conftest import TEST_CODE, request_email_code
+
 
 async def _new_kb(client: httpx.AsyncClient, headers: dict, name: str) -> str:
     r = await client.post("/kb", headers=headers, json={"name": name})
@@ -21,12 +23,15 @@ async def _new_kb(client: httpx.AsyncClient, headers: dict, name: str) -> str:
 async def _add_peer(client: httpx.AsyncClient, pool, tenant_id: str) -> dict:
     """造一个同租户第二人（隐式租户模型下注册各自建租户，手动合并）。"""
     peer_name = f"x_{uuid.uuid4().hex[:10]}"
+    peer_email = f"{peer_name}@example.org"
+    await request_email_code(client, peer_email)
     r = await client.post("/auth/register",
-                          json={"username": peer_name, "password": "passw0rd123"})
+                          json={"email": peer_email, "code": TEST_CODE,
+                                "username": peer_name, "password": "passw0rd123"})
     assert r.status_code == 201, r.text
     token = r.json()["access_token"]
     peer = await pool.fetchrow(
-        'SELECT id::text AS user_id FROM "user" WHERE username=$1', peer_name
+        'SELECT id::text AS user_id FROM "user" WHERE email=$1', f"{peer_name}@example.org"
     )
     await pool.execute('UPDATE "user" SET tenant_id=$1 WHERE id=$2::uuid',
                        tenant_id, peer["user_id"])

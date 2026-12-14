@@ -37,6 +37,7 @@ class CurrentUser:
     """认证链①②的产物：你是谁 + 属于哪个客户。路由声明的第一个依赖。"""
 
     id: str
+    email: str
     username: str
     role: str
     tenant_id: str
@@ -83,6 +84,7 @@ async def current_user(request: Request) -> CurrentUser:
 
     return CurrentUser(
         id=str(row["id"]),
+        email=row["email"],
         username=row["username"],
         role=row["role"],
         tenant_id=str(row["tenant_id"]),
