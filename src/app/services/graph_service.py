@@ -7,7 +7,7 @@
 - get_knowledge_graph(node_label, max_depth, max_nodes)：label="*" 时按真实
   关联度（degree）倒序取前 N 个节点（SQL 聚合），label=实体名时从种子 BFS
   展开；节点/边都是 KnowledgeGraphNode/Edge 对象，业务字段在 .properties；
-- 边没有 type 字段，关系类型 = properties.keywords；实体类型 = properties.entity_type；
+- 边没有 type 字段，关系类型 = properties.keywords；
 - search_labels 在图存储对象上（rag.chunk_entity_relation_graph），服务端打分
   排序（精确 > 前缀 > 包含），空查询返回空列表；
 - total_nodes/total_edges 用按 workspace 过滤的计数 SQL（不拉全图数一遍），
@@ -51,7 +51,6 @@ def serialize_nodes(nodes: list) -> list[dict]:
         out.append(
             {
                 "id": _field(n, "id"),
-                "entity_type": p.get("entity_type") or "unknown",
                 "description": p.get("description") or "",
                 "file_path": p.get("file_path") or "",
             }

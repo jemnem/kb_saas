@@ -32,7 +32,6 @@ import {
   findAnchor,
   relKey,
   srcCounts,
-  typeLabel,
   type AnchorInfo,
   type SrcTab,
 } from '../utils/citations'
@@ -508,7 +507,7 @@ function anchorInfo(a: HTMLElement): AnchorInfo | null {
   if (tab === 'ent') {
     const ent = m.citations.entities.find((x) => x.entity_name === key)
     if (!ent) return null
-    return { tab, key, title: ent.entity_name, sub: `${typeLabel(ent.entity_type)} · 点击查看依据` }
+    return { tab, key, title: ent.entity_name, sub: '点击查看依据' }
   }
   const rel = m.citations.relationships.find((x) => relKey(x) === key)
   if (!rel) return null

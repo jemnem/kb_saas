@@ -12,7 +12,7 @@
  */
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { Citations } from '../api/chat'
-import { relKey, srcCounts, typeLabel, type SrcTab } from '../utils/citations'
+import { relKey, srcCounts, type SrcTab } from '../utils/citations'
 
 const props = defineProps<{ open: boolean; citations: Citations | null }>()
 const emit = defineEmits<{
@@ -70,13 +70,6 @@ const ikeyOf = {
   doc: (g: { file_path: string }) => g.file_path,
   ent: (e: { entity_name: string }) => e.entity_name,
   rel: (r: { src: string; tgt: string }) => relKey(r),
-}
-
-/** 实体条目色点：按类型哈希色相（与 Graph.vue typeColor 同源的最小实现，固定神经元主题色） */
-function typeColor(t: string): string {
-  let h = 0
-  for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) >>> 0
-  return `hsl(${h % 360},62%,60%)`
 }
 
 function switchTab(t: SrcTab) {
@@ -191,9 +184,8 @@ defineExpose({ reveal })
           @click="toggleItem(ikeyOf.ent(e))"
         >
           <div class="sp-row">
-            <span class="sp-dot" :style="{ background: typeColor(e.entity_type) }"></span>
+            <span class="sp-dot ent"></span>
             <span class="sp-name">{{ e.entity_name }}</span>
-            <span class="sp-type">{{ typeLabel(e.entity_type) }}</span>
             <span class="sp-chev">▸</span>
           </div>
           <div class="sp-detail">
@@ -378,6 +370,9 @@ defineExpose({ reveal })
   background: #8aa3b8;
 }
 .sp-dot.rel {
+  background: var(--brand);
+}
+.sp-dot.ent {
   background: var(--brand);
 }
 .sp-name {

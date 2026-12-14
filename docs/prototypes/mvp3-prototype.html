@@ -462,9 +462,6 @@ tr:hover td{background:rgba(230,241,233,.35)}
 #graph-canvas.pointer{cursor:pointer!important}
 .graph-toolbar{position:absolute;top:14px;right:14px;display:flex;gap:8px;align-items:center;z-index:15;transition:right .35s cubic-bezier(.22,1,.36,1)}
 .graph-wrap.panel-open .graph-toolbar{right:334px}
-.theme-switch{display:flex;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.16);border-radius:8px;overflow:hidden;backdrop-filter:blur(6px)}
-.theme-switch button{padding:6px 13px;font-size:12px;color:rgba(255,255,255,.55);transition:.15s}
-.theme-switch button.active{background:var(--brand);color:#fff}
 /* 走查增强：展开层级选择器 + 详情描述折叠（与真实实现同步） */
 .depth-switch{display:flex;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.16);border-radius:8px;overflow:hidden;backdrop-filter:blur(6px)}
 .depth-switch button{padding:6px 10px;font-size:12px;border:none;background:transparent;cursor:pointer;color:rgba(255,255,255,.55);transition:.15s}
@@ -474,14 +471,8 @@ tr:hover td{background:rgba(230,241,233,.35)}
 .gp-more:hover{text-decoration:underline}
 .gt-btn{display:inline-flex;align-items:center;gap:5px;padding:6px 12px;font-size:12px;color:rgba(255,255,255,.75);background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.16);border-radius:8px;backdrop-filter:blur(6px);transition:.15s}
 .gt-btn:hover{background:rgba(255,255,255,.14);color:#fff}
-.graph-filter{position:absolute;top:14px;left:14px;z-index:15;background:rgba(6,12,9,.72);backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,.14);border-radius:10px;padding:12px 14px;min-width:148px}
-.gf-head{font-size:12px;color:rgba(255,255,255,.5);margin-bottom:8px;font-family:var(--font-display)}
-.gf-row{display:flex;align-items:center;gap:8px;font-size:13px;color:rgba(255,255,255,.85);padding:3px 0;cursor:pointer}
-.gf-row input{accent-color:var(--brand)}
-.gf-dot{width:9px;height:9px;border-radius:50%;flex-shrink:0}
 .graph-hint{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);z-index:15;font-size:12px;color:rgba(255,255,255,.4);background:rgba(6,12,9,.55);padding:5px 14px;border-radius:999px;backdrop-filter:blur(6px);white-space:nowrap}
 @media (max-width:860px){
-  .graph-filter{top:64px}
   .graph-hint{display:none}
 }
 .graph-panel{position:absolute;top:0;right:0;bottom:0;width:320px;z-index:20;background:rgba(6,12,9,.84);backdrop-filter:blur(14px);border-left:1px solid rgba(255,255,255,.12);transform:translateX(103%);transition:transform .35s cubic-bezier(.22,1,.36,1);padding:20px;overflow:auto;color:rgba(255,255,255,.85)}
@@ -732,7 +723,6 @@ tr:hover td{background:rgba(230,241,233,.35)}
 .graph-back .gb-x{color:var(--muted);cursor:pointer;padding:0 2px}
 .graph-back .gb-x:hover{color:var(--danger)}
 /* ===== MVP3 · 图谱总览横幅 / 上限选择 ===== */
-.graph-cap{position:absolute;left:50%;transform:translateX(-50%);top:10px;font-size:11.5px;color:rgba(235,244,239,.88);background:rgba(0,0,0,.38);border:1px solid rgba(255,255,255,.14);padding:4px 12px;border-radius:999px;pointer-events:none;z-index:5;white-space:nowrap}
 .gt-select{font-size:11px;padding:3px 8px;border-radius:8px;border:1px solid rgba(255,255,255,.2);background:rgba(0,0,0,.3);color:inherit}
 /* ===== MVP3 · 收藏来源会话已删除 ===== */
 .src-del{color:var(--warn);font-size:12px}
@@ -930,10 +920,6 @@ tr:hover td{background:rgba(230,241,233,.35)}
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
             搜索
           </button>
-          <div class="theme-switch">
-            <button id="theme-neuron" class="active" onclick="setGraphTheme('neuron')">神经元网络</button>
-            <button id="theme-cosmic" onclick="setGraphTheme('cosmic')">宇宙星空</button>
-          </div>
           <!-- 展开层级（走查增强：热点实体可控连接长度，默认 3 层） -->
           <div class="depth-switch" role="group" aria-label="展开层级">
             <button onclick="setGraphDepth(1)">1 层</button>
@@ -949,7 +935,6 @@ tr:hover td{background:rgba(230,241,233,.35)}
             <option value="300">总览 300</option>
           </select>
         </div>
-        <div class="graph-filter" id="graph-filter"></div>
         <div class="graph-search" id="graph-search">
           <div class="gs-head">搜索图谱<span class="gs-close" onclick="toggleSearchPanel()">×</span></div>
           <input class="gs-input" id="gs-input" placeholder="输入实体名称模糊搜索，如：限流" oninput="gsRender()">
@@ -974,7 +959,6 @@ tr:hover td{background:rgba(230,241,233,.35)}
           </div>
         </div>
         <div class="graph-hint">拖拽平移 · 滚轮缩放 · 点击节点 / 连线查看详情 · 双击空白复位 · 节点可拖动</div>
-        <div class="graph-cap" id="graph-cap"></div>
         <div class="graph-back" id="graph-back" onclick="backToSources()" title="返回问答页并还原来源面板">
           <span>← 返回问答 · 查看「<b id="gb-name"></b>」的依据</span>
           <span class="gb-x" title="结束本次溯源联动" onclick="event.stopPropagation();dismissSrcReturn()">×</span>
@@ -2504,14 +2488,8 @@ function typeColor(t){
   const hue=h%360;
   return gTheme==='neuron' ? 'hsl('+hue+',62%,60%)' : 'hsl('+((hue+40)%360)+',85%,74%)';
 }
-function updateGraphCap(){
-  const el=$('graph-cap');
-  if(!el) return;
-  el.textContent='已显示 '+gNodes.length+' / '+KB_TOTAL_NODES+' 个实体 · '+gEdges.length+' / '+KB_TOTAL_EDGES+' 条关系 · 点节点展开邻居，或搜索定位';
-}
 function setGraphLimit(v){
   toast('总览上限已设为 '+v+'（接口参数 limit，默认 50、范围 20–1000）');
-  updateGraphCap();
 }
 /* 按需展开：把该实体的未加载邻居并入画面（原型简化为整体重排；真实实现做局部布局） */
 function expandNode(id, quiet){
@@ -2526,22 +2504,22 @@ function expandNode(id, quiet){
   });
   expandedSet.add(id);
   if(!added){ if(!quiet) toast('该实体的邻居已全部加载'); return; }
-  buildGraphData(); layoutGraph(); buildSpace(); buildFilter();
+  buildGraphData(); layoutGraph(); buildSpace();
   $('gs-type').innerHTML='<option value="">全部</option>'+Array.from(new Set(edgePool.map(e=>e.type))).map(t=>'<option value="'+t+'">'+t+'</option>').join('');
   fitView(false);
   clearGraphSelection();
-  updateGraphCap();
   if(!quiet) toast('已展开邻居：画面 '+gNodes.length+' 个实体 / 共 '+KB_TOTAL_NODES+' 个');
 }
 
 let gInit=false, gReady=false, gNodes=[], gEdges=[], gById={}, gSel=null, gNeighbors=new Set();
-let gTheme='neuron', gPal=GPAL.neuron, gHidden=new Set();
+/* 星空主题固化（真实实现同步）：单一宇宙星空，无类型图例筛选 */
+let gTheme='cosmic', gPal=GPAL.cosmic;
 let gCam={tx:0,ty:0,k:1}, gCamTarget=null;
 let gCssW=0, gCssH=0, gDpr=1, gCanvas=null, gCtx=null;
 let gFade=0, gDrag=null, gPan=null, gDown=null;
 let gHoverN=null, gHoverE=null, gLabelBoxes=[];
 let gPathHi=null;
-let gMix=1, gMixTarget=null;                 // 1=大脑构图 0=星空构图
+let gMix=0;                                   // 星空构图固化（真实实现为单一力导向布局）
 let gBrainPts=[], gBrainPath=null, gBrainBB=null;
 let gDeco=[], gDecoLinks=[];
 let gStars=[], gNebulas=[], gMeteor=null, gMeteorNext=0;
@@ -2635,14 +2613,12 @@ function initGraphView(){
     buildGraphData();
     layoutGraph();
     buildSpace();
-    buildFilter();
     $('gs-type').innerHTML='<option value="">全部</option>'+Array.from(new Set(edgePool.map(e=>e.type))).map(t=>'<option value="'+t+'">'+t+'</option>').join('');
     resizeGraphCanvas();
     fitView(true);
     bindGraphEvents();
     requestAnimationFrame(graphLoop);
-    updateGraphCap();
-    setTimeout(()=>showAnno('<b>知识图谱 · 神经元主题。</b>整体轮廓即大脑形态：皮层突触密集、内核稀疏。点击节点/连线查看详情，节点可拖动，双击空白复位，右上角切换宇宙星空主题，工具栏「搜索」可查实体与多级关联路径。'), 400);
+    setTimeout(()=>showAnno('<b>知识图谱 · 星空主题。</b>节点为星形，度数越高越亮。点击节点/连线查看详情，节点可拖动，双击空白复位，工具栏「搜索」可查实体与多级关联路径。'), 400);
   } else {
     resizeGraphCanvas();
   }
@@ -2790,7 +2766,6 @@ function rr(ctx,x,y,w,h,r){ ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,
 function pickNode(p){
   for(let i=gNodes.length-1;i>=0;i--){
     const n=gNodes[i];
-    if(gHidden.has(n.type)) continue;
     const s=w2s(n);
     if(Math.hypot(p.x-s.x, p.y-s.y) < n.r*gCam.k+7) return n;
   }
@@ -2799,7 +2774,6 @@ function pickNode(p){
 function pickEdge(p){
   for(let i=0;i<gEdges.length;i++){
     const e=gEdges[i];
-    if(gHidden.has(gById[e.s].type)||gHidden.has(gById[e.t].type)) continue;
     const pts=edgePath(e,i).map(w2s);
     for(let k=0;k<pts.length-1;k++){
       const dx=pts[k+1].x-pts[k].x, dy=pts[k+1].y-pts[k].y, l2=dx*dx+dy*dy||1;
@@ -2940,50 +2914,12 @@ function buildPanel(){
   document.querySelector('.graph-wrap').classList.add('panel-open');
 }
 
-/* --- 类型筛选与主题 --- */
-function buildFilter(){
-  const types=Array.from(new Set(nodePool.map(n=>n.type)));
-  $('graph-filter').innerHTML='<div class="gf-head">实体类型</div>'+types.map(function(k){
-    const c=typeColor(k);
-    return '<label class="gf-row"><input type="checkbox" checked onchange="toggleGType(\''+k+'\',this.checked)">'+
-      '<span class="gf-dot" style="background:'+c+';box-shadow:0 0 6px '+c+'"></span>'+typeLabel(k)+'</label>';
-  }).join('');
-}
-function toggleGType(k,on){
-  if(on) gHidden.delete(k); else gHidden.add(k);
-  if(gSel){
-    if(gSel.kind==='node' && gHidden.has(gById[gSel.id].type)) clearGraphSelection();
-    if(gSel.kind==='edge'){
-      const e=gEdges[gSel.index];
-      if(gHidden.has(gById[e.s].type)||gHidden.has(gById[e.t].type)) clearGraphSelection();
-    }
-  }
-}
-function setGraphTheme(t){
-  if(t===gTheme || !gInit) return;
-  gTheme=t; gPal=GPAL[t]; gFade=1;
-  gMixTarget = (t==='neuron') ? 1 : 0;
-  $('theme-neuron').classList.toggle('active', t==='neuron');
-  $('theme-cosmic').classList.toggle('active', t==='cosmic');
-  buildFilter();
-  if(gSel) buildPanel();
-  fitView(false);
-  toast(t==='neuron'?'已切换为神经元网络主题':'已切换为宇宙星空主题');
-}
+/* --- 渲染主题已固化为星空，不再有类型筛选与主题切换 --- */
 
 /* --- 渲染 --- */
 function graphLoop(ts){
   requestAnimationFrame(graphLoop);
   if(!gInit || currentView!=='graph') return;
-  /* 主题构图过渡：节点在“大脑布局”与“星空布局”之间滑行 */
-  if(gMixTarget!==null){
-    gMix += (gMixTarget-gMix)*0.06;
-    if(Math.abs(gMixTarget-gMix)<0.004){ gMix=gMixTarget; gMixTarget=null; }
-    gNodes.forEach(function(n){
-      n.x=n.pn.x*gMix+n.pc.x*(1-gMix);
-      n.y=n.pn.y*gMix+n.pc.y*(1-gMix);
-    });
-  }
   if(gCamTarget){
     gCam.tx+=(gCamTarget.tx-gCam.tx)*0.12;
     gCam.ty+=(gCamTarget.ty-gCam.ty)*0.12;
@@ -2994,18 +2930,15 @@ function graphLoop(ts){
   const ctx=gCtx;
   ctx.setTransform(gDpr,0,0,gDpr,0,0);
   ctx.fillStyle=gPal.bg; ctx.fillRect(0,0,gCssW,gCssH);
-  drawSpace(ctx, ts, 1-gMix);
-  drawBrain(ctx, ts, gMix);
+  drawSpace(ctx, ts, 1);
   const vg=ctx.createRadialGradient(gCssW/2,gCssH/2,Math.min(gCssW,gCssH)*0.35, gCssW/2,gCssH/2,Math.max(gCssW,gCssH)*0.75);
   vg.addColorStop(0,'rgba(0,0,0,0)'); vg.addColorStop(1,'rgba(0,0,0,.35)');
   ctx.fillStyle=vg; ctx.fillRect(0,0,gCssW,gCssH);
   gLabelBoxes=[];
   gEdges.forEach(function(e,i){
-    const a=gById[e.s], b=gById[e.t];
-    if(gHidden.has(a.type)||gHidden.has(b.type)) return;
-    drawEdge(ctx,a,b,e,i,ts);
+    drawEdge(ctx,gById[e.s],gById[e.t],e,i,ts);
   });
-  gNodes.forEach(function(n){ if(!gHidden.has(n.type)) drawNode(ctx,n,ts); });
+  gNodes.forEach(function(n){ drawNode(ctx,n,ts); });
   /* 标签碰撞剔除在 drawNode 内以 gLabelBoxes 完成 */
   if(gFade>0){ ctx.fillStyle='rgba(0,0,0,'+(gFade*0.4)+')'; ctx.fillRect(0,0,gCssW,gCssH); }
 }
@@ -3142,32 +3075,36 @@ function drawNode(ctx,n,ts){
   const sel = gSel && gSel.kind==='node' && gSel.id===n.id;
   const hi = (gSel && gNeighbors.has(n.id)) || !!(gPathHi && gPathHi.nodes.has(n.id));
   const dim = (gSel || gPathHi) && !sel && !hi;
-  const r=Math.max(2, n.r*ap*gCam.k*(gTheme==='cosmic'? 1+Math.sin(ts*0.0022+n.tw)*0.06 : 1));
+  /* 星形节点（与真实实现同步）：半径缩到旧圆形的 ~0.6，选中放大 1.6 倍 */
+  const sc = sel ? 1.6 : 1;
+  const r=Math.max(1.5, n.r*0.6*ap*gCam.k*sc*(1+Math.sin(ts*0.0022+n.tw)*0.06));
   ctx.globalAlpha = dim ? gPal.dim : 1;
   const halo=ctx.createRadialGradient(p.x,p.y,r*0.4, p.x,p.y,r*2.8);
   halo.addColorStop(0, hexA(c, sel?0.5:0.28)); halo.addColorStop(1, hexA(c,0));
   ctx.fillStyle=halo; ctx.beginPath(); ctx.arc(p.x,p.y,r*2.8,0,7); ctx.fill();
-  if(gTheme==='neuron'){
-    ctx.strokeStyle=hexA(c,0.45); ctx.lineWidth=1;
-    for(let k=0;k<4;k++){
-      const a2=n.ang+k*Math.PI/2+Math.sin(ts*0.001+n.tw)*0.06;
-      ctx.beginPath();
-      ctx.moveTo(p.x+Math.cos(a2)*r*1.05, p.y+Math.sin(a2)*r*1.05);
-      ctx.lineTo(p.x+Math.cos(a2)*r*1.9, p.y+Math.sin(a2)*r*1.9);
-      ctx.stroke();
-    }
-  } else {
-    ctx.strokeStyle=hexA(c,0.55); ctx.lineWidth=1;
-    const L=r*(sel?3.2:2.2)*(1+Math.sin(ts*0.003+n.tw)*0.1);
-    ctx.beginPath();
-    ctx.moveTo(p.x-L,p.y); ctx.lineTo(p.x+L,p.y);
-    ctx.moveTo(p.x,p.y-L); ctx.lineTo(p.x,p.y+L);
-    ctx.stroke();
+  ctx.strokeStyle=hexA(c,0.55); ctx.lineWidth=1;
+  const L=r*(sel?3.2:2.2)*(1+Math.sin(ts*0.003+n.tw)*0.1);
+  ctx.beginPath();
+  ctx.moveTo(p.x-L,p.y); ctx.lineTo(p.x+L,p.y);
+  ctx.moveTo(p.x,p.y-L); ctx.lineTo(p.x,p.y+L);
+  ctx.stroke();
+  /* 五角星本体（替代圆形） */
+  ctx.save();
+  ctx.translate(p.x,p.y);
+  ctx.rotate(n.ang+Math.sin(ts*0.0005+n.tw)*0.1);
+  ctx.scale(r,r);
+  ctx.beginPath();
+  for(let i=0;i<10;i++){
+    const rad=(i%2===0)?1:0.5;
+    const a=-Math.PI/2+i*Math.PI/5;
+    if(i===0) ctx.moveTo(Math.cos(a)*rad, Math.sin(a)*rad);
+    else ctx.lineTo(Math.cos(a)*rad, Math.sin(a)*rad);
   }
-  ctx.beginPath(); ctx.arc(p.x,p.y,r,0,7);
+  ctx.closePath();
   ctx.fillStyle=c; ctx.shadowColor=c; ctx.shadowBlur=sel?26:(hi?18:12);
   ctx.fill(); ctx.shadowBlur=0;
-  ctx.beginPath(); ctx.arc(p.x,p.y,r*0.36,0,7);
+  ctx.restore();
+  ctx.beginPath(); ctx.arc(p.x,p.y,Math.max(1,r*0.24),0,7);
   ctx.fillStyle='rgba(255,255,255,.9)'; ctx.fill();
   if(sel){
     ctx.setLineDash([5,5]); ctx.lineDashOffset=-ts*0.02;
@@ -3217,7 +3154,6 @@ function toggleSearchPanel(){
 function gsEntities(){
   const q=$('gs-input').value.trim().toLowerCase();
   return gNodes.filter(function(n){
-    if(gHidden.has(n.type)) return false;
     if(!q) return true;
     return n.label.toLowerCase().indexOf(q)>-1 || (n.desc||'').toLowerCase().indexOf(q)>-1;
   });
@@ -3264,7 +3200,6 @@ function gsFindPaths(root, depth, typeF){
     if(cur.edges.length>=depth) continue;
     gEdges.forEach(function(e,i){
       if(typeF && e.type!==typeF) return;
-      if(gHidden.has(gById[e.s].type)||gHidden.has(gById[e.t].type)) return;
       let nxt=null;
       if(e.s===cur.node) nxt=e.t; else if(e.t===cur.node) nxt=e.s; else return;
       if(cur.path.indexOf(nxt)>-1) return;

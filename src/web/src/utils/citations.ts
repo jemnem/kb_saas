@@ -6,7 +6,7 @@
  *   不在 v-html 之前做文本替换（会破坏 md 结构）——只遍历渲染后的文本节点；
  *   全部命中词合成一个正则一次性扫描（按词长降序保证同位置取最长），跳过 code/pre 与
  *   已包裹片段（重复 apply 幂等）。未命中就无锚点。
- * - 锚点状态：.on 实线下划线标示「当前查看中」；hover 一行轻提示（名称 + 类型）。
+ * - 锚点状态：.on 实线下划线标示「当前查看中」；hover 一行轻提示（名称）。
  * - 计数与条目匹配键：文档按 file_path 去重；实体=entity_name，关系=src→tgt。
  */
 import type { Citations } from '../api/chat'
@@ -26,13 +26,6 @@ export function srcCounts(c: Citations): { doc: number; ent: number; rel: number
     ent: c.entities.length,
     rel: c.relationships.length,
   }
-}
-
-import { entityTypeZh } from './entityTypes'
-
-/** 实体类型中文显示名——共享固化映射表（entityTypes.ts），未收录类型原样展示 */
-export function typeLabel(t: string): string {
-  return entityTypeZh(t)
 }
 
 // ---------- 正文锚点 ----------

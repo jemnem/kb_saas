@@ -5,7 +5,6 @@ import { request } from './client'
 /** 图谱节点（实体）。id 即实体名（LightRAG 图存储以实体名为主键）。 */
 export interface GraphNode {
   id: string
-  entity_type: string
   description: string
   file_path: string
   degree: number

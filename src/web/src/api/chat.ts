@@ -21,7 +21,6 @@ export interface CitationChunk {
 /** citations.entities：检索命中的实体（source_id 指向所在 chunk） */
 export interface CitationEntity {
   entity_name: string
-  entity_type: string
   description: string
   source_id: string
 }
