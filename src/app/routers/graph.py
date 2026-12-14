@@ -1,0 +1,56 @@
+"""图谱路由（MVP3 功能二）：三个只读接口。
+
+权限沿用 tenant_workspace；不调用大模型、不计配额。实体名走查询参数
+（名称里可能有 / # 等字符，不能进路径）。知识库为空时返回空数组（前端空态）。
+"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, Query
+
+from app.auth.deps import TenantScope, tenant_workspace
+from app.database import get_pool
+from app.deps import get_registry
+from app.rag_registry import RagRegistry
+from app.services import graph_service
+
+router = APIRouter(prefix="/kb", tags=["graph"])
+
+
+@router.get("/{kb_id}/graph/overview")
+async def graph_overview(
+    limit: int = Query(default=50, ge=20, le=1000, description="总览实体数（D3 默认 50）"),
+    scope: TenantScope = Depends(tenant_workspace),
+    registry: RagRegistry = Depends(get_registry),
+) -> dict:
+    """总览：关联度最高的前 N 个实体及其之间的边。"""
+    rag = await registry.get(scope.workspace)
+    return await graph_service.overview(rag, get_pool(), scope.workspace, limit)
+
+
+@router.get("/{kb_id}/graph/expand")
+async def graph_expand(
+    label: str = Query(min_length=1, max_length=512, description="实体名（原文精确匹配）"),
+    depth: int = Query(default=1, ge=1, le=2, description="展开层数"),
+    limit: int = Query(default=100, ge=1, le=1000),
+    scope: TenantScope = Depends(tenant_workspace),
+    registry: RagRegistry = Depends(get_registry),
+) -> dict:
+    """展开某实体的邻居子图。"""
+    rag = await registry.get(scope.workspace)
+    return await graph_service.expand(
+        rag, get_pool(), scope.workspace, label, depth, limit
+    )
+
+
+@router.get("/{kb_id}/graph/search")
+async def graph_search(
+    q: str = Query(min_length=1, max_length=512, description="搜索词"),
+    limit: int = Query(default=20, ge=1, le=100),
+    scope: TenantScope = Depends(tenant_workspace),
+    registry: RagRegistry = Depends(get_registry),
+) -> dict:
+    """实体名称模糊搜索，只返回名称列表（按相关度排序）。"""
+    rag = await registry.get(scope.workspace)
+    labels = await graph_service.search(rag, q, limit)
+    return {"labels": labels}
