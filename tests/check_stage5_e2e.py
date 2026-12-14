@@ -13,6 +13,7 @@ import asyncio
 import hashlib
 import io
 import json
+import os
 import sys
 import uuid
 
@@ -21,7 +22,7 @@ import httpx
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8010"
 
 
-def _fetch_code_from_server() -> str:
+async def _fetch_code_from_server() -> str:
     """从主库 debug 列回读验证码明文（dev 专用）。
 
     前提：服务端 APP_ENV=dev 且 EMAIL_CODE_DEBUG_PLAINTEXT=1——验证码
@@ -34,21 +35,15 @@ def _fetch_code_from_server() -> str:
 
     root = Path(__file__).resolve().parent.parent
     load_dotenv(root / ".env")
-    dsn = __import__("os").environ["DATABASE_URL"].replace(
-        "postgresql+asyncpg://", "postgresql://", 1
-    )
-
-    async def read():
-        conn = await asyncpg.connect(dsn=dsn)
-        try:
-            return await conn.fetchval(
-                "SELECT debug_plaintext FROM email_verification "
-                "WHERE debug_plaintext IS NOT NULL ORDER BY created_at DESC LIMIT 1"
-            )
-        finally:
-            await conn.close()
-
-    code = asyncio.run(read())
+    dsn = os.environ["DATABASE_URL"].replace("postgresql+asyncpg://", "postgresql://", 1)
+    conn = await asyncpg.connect(dsn=dsn)
+    try:
+        code = await conn.fetchval(
+            "SELECT debug_plaintext FROM email_verification "
+            "WHERE debug_plaintext IS NOT NULL ORDER BY created_at DESC LIMIT 1"
+        )
+    finally:
+        await conn.close()
     assert code, "取码失败：确认服务端已设 EMAIL_CODE_DEBUG_PLAINTEXT=1 且 APP_ENV=dev"
     return code
 
@@ -117,7 +112,7 @@ async def main() -> int:
         #    EMAIL_CODE_DEBUG_PLAINTEXT 时落 debug 列，脚本回读取码
         r = await client.post(f"{BASE}/auth/email/code", json={"email": email})
         assert r.status_code == 200, r.text
-        code = _fetch_code_from_server()
+        code = await _fetch_code_from_server()
         r = await client.post(
             f"{BASE}/auth/register",
             json={"email": email, "code": code, "username": username, "password": "passw0rd123"},
