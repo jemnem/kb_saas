@@ -81,7 +81,9 @@
 
 ## 4. 数据模型
 
-### 4.1 users 表重建（migration 009）
+### 4.1 users 表重建（migration 011）
+
+> 编号说明：migration 001~010 已被 Stage 1~6 与 MVP3 用尽（010_citations 为最新），本期从 **011** 起。
 
 ```sql
 -- 清空后重建（开发阶段数据可弃；清空脚本见 scripts/reset_accounts.sql）
@@ -98,7 +100,7 @@ CREATE TABLE users (
 
 **清空范围**（`scripts/reset_accounts.sql`）：`users`、`refresh_token`、`email_verification`、配额/限流窗口行、摘录行（`excerpt` 随 user_id 外键级联）；**tenant 与知识库（kb/文档/LightRAG 存储）保留不动**，旧 tenant 成为无主孤儿数据，无害。
 
-### 4.2 email_verification 表（migration 009）
+### 4.2 email_verification 表（migration 011）
 
 ```sql
 CREATE TABLE email_verification (
@@ -269,7 +271,7 @@ sequenceDiagram
 | 阶段 | 内容 | 交付 |
 |---|---|---|
 | D1 原型同步 | mvp4-prototype.html 登录+注册视图 | 原型可交互，用户过目 |
-| D2 数据层 | migration 009（users 重建 + email_verification）、reset_accounts.sql、verification_repo、user_repo 适配 email | 单测：仓储层 |
+| D2 数据层 | migration 011（users 重建 + email_verification）、reset_accounts.sql、verification_repo、user_repo 适配 email | 单测：仓储层 |
 | D3 接口层 | email/code（频控+防枚举）、register、login 改造、限流新类型、邮件模板 | pytest 全量回归 |
 | D4 前端 | 登录页注册视图、api/auth.ts、倒计时、错误映射 | 联调通过 |
 | D5 回归走查 | smoke + 真实邮箱注册走查（QQ 邮箱收码） | 全链路验收 |
