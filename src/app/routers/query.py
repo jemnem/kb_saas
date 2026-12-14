@@ -1,13 +1,17 @@
 """查询路由：SSE 流式问答 + 会话管理（MVP3 功能一）。
 
 SSE 事件约定（data 均为单行 JSON）：
-  meta  → {"session_id": "..."}          流的第一条事件，客户端凭它续会话
-  token → {"content": "..."}             增量文本
-  done  → {"session_id": "..."}          正常结束
-  error → {"message": "..."}             流中失败（HTTP 头已发出，只能用事件告知）
+  meta      → {"session_id": "..."}          流的第一条事件，客户端凭它续会话
+  citations → {chunks/entities/relationships} 检索到的溯源材料（MVP3 功能三；
+               meta 之后、首个 token 之前；bypass/无材料时不发）
+  token     → {"content": "..."}             增量文本
+  done      → {"session_id": "..."}          正常结束
+  error     → {"message": "..."}             流中失败（HTTP 头已发出，只能用事件告知）
 
-时序与落库：开流先发 meta，然后存用户消息 → 流式转发 → finally 存 assistant
-（客户端断开也存已产出部分，保证下一轮历史连贯）。错误路径发 error 事件。
+时序与落库：开流先发 meta，然后存用户消息 → 两段式（第一段 aquery_data 取
+材料并发 citations，第二段带预置关键词生成）→ 逐段转发 token → finally 存
+assistant + citations 快照（客户端断开也存已产出部分，正文与材料同批落库）。
+错误路径发 error 事件。
 
 会话（MVP3）：session_id 即 conversation_session.id，归属创建它的用户；
 提问带不存在/非本人的 session_id → 404；改名/删除接口按用户隔离。
@@ -176,10 +180,17 @@ async def query_kb(
             get_pool(), conversation_id=ctx.session_id, role="user", content=body.query,
         )
         answer_parts: list[str] = []
+        citations: dict | None = None  # 预初始化：registry.get 先抛时 except 分支可用
         try:
             rag = await registry.get(scope.workspace)
-            async for token in query_service.stream_answer(
+            # 两段式第一段：只检索不生成 → citations 事件 + 预置关键词的 param
+            citations, param = await query_service.retrieve_citations(
                 registry, rag, scope.workspace, body.query, ctx.history, opts
+            )
+            if citations:
+                yield _sse("citations", citations)
+            async for token in query_service.stream_answer(
+                registry, rag, scope.workspace, body.query, param
             ):
                 answer_parts.append(token)
                 yield _sse("token", {"content": token})
@@ -194,7 +205,7 @@ async def query_kb(
             )
             await query_service.save_message(
                 get_pool(), conversation_id=ctx.session_id, role="assistant",
-                content="".join(answer_parts),
+                content="".join(answer_parts), citations=citations,
             )
             yield _sse("done", {"session_id": ctx.session_id})
         except (asyncio.CancelledError, GeneratorExit):
@@ -205,6 +216,7 @@ async def query_kb(
                 await query_service.save_message(
                     get_pool(), conversation_id=ctx.session_id, role="assistant",
                     content="".join(answer_parts),
+                    citations=citations,
                 )
                 logger.info(
                     "客户端断开，已保存部分回复",
@@ -218,6 +230,7 @@ async def query_kb(
                 await query_service.save_message(
                     get_pool(), conversation_id=ctx.session_id, role="assistant",
                     content="".join(answer_parts),
+                    citations=citations,
                 )
             yield _sse("error", {"message": "查询处理失败，请稍后重试"})
 
@@ -318,7 +331,20 @@ async def get_session_messages(
     if conv_id is None:
         raise NotFoundError("会话不存在")
     rows = await conversation_repo.list_messages(get_pool(), conversation_id=conv_id)
-    return [
-        {"role": r["role"], "content": r["content"], "created_at": r["created_at"]}
-        for r in rows
-    ]
+    out: list[dict] = []
+    for r in rows:
+        cits = r["citations"]
+        if isinstance(cits, str):  # asyncpg 读 JSONB 得到 str（踩坑位）
+            try:
+                cits = json.loads(cits)
+            except (ValueError, TypeError):
+                cits = None
+        out.append(
+            {
+                "role": r["role"],
+                "content": r["content"],
+                "created_at": r["created_at"],
+                "citations": cits,
+            }
+        )
+    return out

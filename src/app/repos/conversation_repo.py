@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid as uuid_mod
 
 import asyncpg
@@ -78,24 +79,27 @@ async def save_message(
     conversation_id: str,
     role: str,
     content: str,
+    citations: dict | None = None,
 ) -> None:
     """单条消息落库 + 会话活跃时间更新 + 自动标题。
 
+    citations：AI 回复的溯源材料快照（MVP3 功能三），与正文同一次落库；
+    user 消息/直答无材料 → None。
     自动标题只对用户消息生效：title_custom=false 且仍是「新会话」时，
     取提问前 30 字。单条 SQL 完成"插消息 + 更新会话"，无竞态窗口。
     """
     await pool.execute(
         """
         WITH ins AS (
-            INSERT INTO conversation_message (conversation_id, role, content)
-            VALUES ($1, $2, $3)
+            INSERT INTO conversation_message (conversation_id, role, content, citations)
+            VALUES ($1, $2, $3, $4::jsonb)
             RETURNING conversation_id
         )
         UPDATE conversation_session s
         SET updated_at = now(),
             title = CASE
                 WHEN $2 = 'user' AND NOT s.title_custom AND s.title = '新会话'
-                    THEN left($3, $4)
+                    THEN left($3, $5)
                 ELSE s.title
             END
         FROM ins
@@ -104,6 +108,7 @@ async def save_message(
         conversation_id,
         role,
         content,
+        json.dumps(citations, ensure_ascii=False) if citations is not None else None,
         _AUTO_TITLE_LEN,
     )
 
@@ -277,10 +282,11 @@ async def list_messages(
     """单会话全量消息（时间正序），供前端恢复历史与摘录回读。
 
     会话归属校验在调用方完成（ensure_session / get_session_title 同款
-    tenant+user 过滤）——本函数只按 conversation_id 取消息。"""
+    tenant+user 过滤）——本函数只按 conversation_id 取消息。
+    citations 读回是 JSONB str（asyncpg 默认行为），解析交给调用方。"""
     return await pool.fetch(
         """
-        SELECT role, content, created_at
+        SELECT role, content, citations, created_at
         FROM conversation_message
         WHERE conversation_id = $1::uuid
         ORDER BY created_at ASC
