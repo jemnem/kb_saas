@@ -34,6 +34,12 @@ export const useAuthStore = defineStore('auth', {
       this._adopt(pair)
     },
 
+    /** 忘记密码重置（MVP5）：成功即自动登录，旧会话已被服务端全端下线 */
+    async resetPassword(payload: { email: string; code: string; new_password: string }) {
+      const pair = await authApi.resetPassword(payload)
+      this._adopt(pair)
+    },
+
     /** F5 后恢复会话：Cookie 有效则静默续期，无效则回到未登录态 */
     async tryRestore(): Promise<boolean> {
       if (this.restoreTried) return false
