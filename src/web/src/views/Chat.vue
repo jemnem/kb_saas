@@ -136,22 +136,30 @@ async function ensureKb() {
 }
 
 // ---------- 会话管理 ----------
+/** 会话列表加载完成信号：进页立刻提问时，send 必须等列表拉回再决定
+ *  "续会话还是建新会话"——否则本地新建的会话会被列表整体替换吞掉
+ *  （detached 对象上挂 citations/token，chip 与锚点静默丢失）。 */
+let sessionsReady: Promise<void> = Promise.resolve()
+
 /** 进页拉取持久化的会话列表（失败静默降级为空，不阻断提问） */
 async function loadSessions() {
-  try {
-    const items = await sessionsApi.list(kbId)
-    sessions.value = items.map((it) => ({
-      key: ++seq,
-      id: it.session_id,
-      title: truncateTitle(it.title),
-      custom_title: it.custom_title,
-      messages: [],
-      errored: null,
-      loaded: false,
-    }))
-  } catch {
-    sessions.value = []
-  }
+  sessionsReady = (async () => {
+    try {
+      const items = await sessionsApi.list(kbId)
+      sessions.value = items.map((it) => ({
+        key: ++seq,
+        id: it.session_id,
+        title: truncateTitle(it.title),
+        custom_title: it.custom_title,
+        messages: [],
+        errored: null,
+        loaded: false,
+      }))
+    } catch {
+      sessions.value = []
+    }
+  })()
+  return sessionsReady
 }
 
 function newSession() {
@@ -385,9 +393,10 @@ async function dispatch(sess: ChatSession, q: string, opts: { resend?: boolean }
   }
 }
 
-function send() {
+async function send() {
   const q = input.value.trim()
   if (!q || streaming.value) return
+  await sessionsReady // 竞态防护：见 sessionsReady 注释
 
   let sess = activeSession.value
   if (!sess) {

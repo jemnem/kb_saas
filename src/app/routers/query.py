@@ -143,18 +143,16 @@ async def query_kb(
     if not body.query.strip():
         raise BadRequestError("查询内容不能为空")
 
-    # 网关侧防线：先限突发（429），再判日配额（429）——都挡在 LLM 花费之前
+    # 网关侧防线：先限突发（429）——挡在一切花费之前
     await enforce_rate_limit(
         get_pool(),
         scope.user.tenant_id,
         "query",
         per_minute=settings.rate_limit_query_per_minute,
     )
-    await quota_service.check_and_consume(
-        get_pool(), tenant_id=scope.user.tenant_id, user_id=scope.user.id, kind="query"
-    )
 
-    # 会话实体化（MVP3）：缺省登记新会话行；给的 id 非本人/不存在 → 404
+    # 会话实体化（MVP3）：缺省登记新会话行；给的 id 非本人/不存在 → 404。
+    # 刻意放在配额扣减之前：参数级错误（404/422）不应烧掉一次配额
     ctx = await query_service.build_context(
         get_pool(),
         tenant_id=scope.user.tenant_id,
@@ -164,6 +162,11 @@ async def query_kb(
         history_turns=body.history_turns
         if body.history_turns is not None
         else query_service.DEFAULT_HISTORY_TURNS,
+    )
+
+    # 日配额（429）——挡在 LLM 花费之前
+    await quota_service.check_and_consume(
+        get_pool(), tenant_id=scope.user.tenant_id, user_id=scope.user.id, kind="query"
     )
     opts = query_service.QueryOptions(
         mode=body.mode,
