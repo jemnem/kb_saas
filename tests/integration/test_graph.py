@@ -107,7 +107,9 @@ async def test_graph_param_validation(client, app_runtime, owner):
     assert (await client.get(f"{base}/overview", headers=H,
                              params={"limit": 1001})).status_code == 422
     assert (await client.get(f"{base}/expand", headers=H,
-                             params={"label": "x", "depth": 3})).status_code == 422
+                             params={"label": "x", "depth": 3})).status_code == 200
+    assert (await client.get(f"{base}/expand", headers=H,
+                             params={"label": "x", "depth": 4})).status_code == 422
     assert (await client.get(f"{base}/expand", headers=H,
                              params={"label": "x", "limit": 0})).status_code == 422
     assert (await client.get(f"{base}/search", headers=H,

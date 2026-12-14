@@ -35,8 +35,8 @@ export const graphApi = {
   overview: (kbId: string, limit = 50) =>
     request<GraphData>(`/kb/${kbId}/graph/overview?limit=${limit}`),
 
-  /** 展开某实体的邻居子图（实体名可能含 / # 等字符，必须走查询参数） */
-  expand: (kbId: string, label: string, depth: 1 | 2, limit = 100) =>
+  /** 展开某实体的邻居子图（实体名可能含 / # 等字符，必须走查询参数；层级 1~3 可调） */
+  expand: (kbId: string, label: string, depth: 1 | 2 | 3, limit = 100) =>
     request<GraphData>(
       `/kb/${kbId}/graph/expand?label=${encodeURIComponent(label)}&depth=${depth}&limit=${limit}`,
     ),

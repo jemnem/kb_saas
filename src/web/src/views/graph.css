@@ -122,6 +122,28 @@
   background: var(--brand);
   color: #fff;
 }
+/* 展开层级选择器（1/2/3 层），样式与主题切换一致 */
+.depth-switch {
+  display: flex;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+  overflow: hidden;
+  backdrop-filter: blur(6px);
+}
+.depth-switch button {
+  padding: 6px 10px;
+  font-size: 12px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  color: rgba(255, 255, 255, 0.55);
+  transition: 0.15s;
+}
+.depth-switch button.active {
+  background: var(--brand);
+  color: #fff;
+}
 .gt-btn {
   display: inline-flex;
   align-items: center;
@@ -382,6 +404,26 @@
 .gp-expand:hover {
   background: rgba(63, 208, 140, 0.22);
   color: #fff;
+}
+/* 走查增强 #3：详情描述收起（5 行截断）+ 查看/收起按钮 */
+.gp-desc.clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 5;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.gp-more {
+  display: inline-block;
+  margin: -4px 0 8px 62px;
+  font-size: 11.5px;
+  color: var(--brand-deep);
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 0;
+}
+.gp-more:hover {
+  text-decoration: underline;
 }
 
 /* ---------- 搜索抽屉 ---------- */

@@ -465,6 +465,13 @@ tr:hover td{background:rgba(230,241,233,.35)}
 .theme-switch{display:flex;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.16);border-radius:8px;overflow:hidden;backdrop-filter:blur(6px)}
 .theme-switch button{padding:6px 13px;font-size:12px;color:rgba(255,255,255,.55);transition:.15s}
 .theme-switch button.active{background:var(--brand);color:#fff}
+/* 走查增强：展开层级选择器 + 详情描述折叠（与真实实现同步） */
+.depth-switch{display:flex;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.16);border-radius:8px;overflow:hidden;backdrop-filter:blur(6px)}
+.depth-switch button{padding:6px 10px;font-size:12px;border:none;background:transparent;cursor:pointer;color:rgba(255,255,255,.55);transition:.15s}
+.depth-switch button.active{background:var(--brand);color:#fff}
+.gp-desc.clamp{display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden}
+.gp-more{display:inline-block;margin:-4px 0 8px 62px;font-size:11.5px;color:var(--brand-deep);background:none;border:none;cursor:pointer;padding:0}
+.gp-more:hover{text-decoration:underline}
 .gt-btn{display:inline-flex;align-items:center;gap:5px;padding:6px 12px;font-size:12px;color:rgba(255,255,255,.75);background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.16);border-radius:8px;backdrop-filter:blur(6px);transition:.15s}
 .gt-btn:hover{background:rgba(255,255,255,.14);color:#fff}
 .graph-filter{position:absolute;top:14px;left:14px;z-index:15;background:rgba(6,12,9,.72);backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,.14);border-radius:10px;padding:12px 14px;min-width:148px}
@@ -926,6 +933,12 @@ tr:hover td{background:rgba(230,241,233,.35)}
           <div class="theme-switch">
             <button id="theme-neuron" class="active" onclick="setGraphTheme('neuron')">神经元网络</button>
             <button id="theme-cosmic" onclick="setGraphTheme('cosmic')">宇宙星空</button>
+          </div>
+          <!-- 展开层级（走查增强：热点实体可控连接长度，默认 3 层） -->
+          <div class="depth-switch" role="group" aria-label="展开层级">
+            <button onclick="setGraphDepth(1)">1 层</button>
+            <button onclick="setGraphDepth(2)">2 层</button>
+            <button class="active" onclick="setGraphDepth(3)">3 层</button>
           </div>
           <button class="gt-btn" onclick="graphZoomStep(1.25)" title="放大">＋</button>
           <button class="gt-btn" onclick="graphZoomStep(0.8)" title="缩小">－</button>
@@ -2856,6 +2869,7 @@ function selectNode(id, focus){
   gSel={kind:'node', id}; gPathHi=null;
   gNeighbors=new Set();
   gEdges.forEach(e=>{ if(e.s===id) gNeighbors.add(e.t); if(e.t===id) gNeighbors.add(e.s); });
+  gpDescFull=false; // 切换选中项复位描述折叠（与真实实现一致）
   buildPanel();
   const n=gById[id];
   focusCam(n, focus ? 1.5 : Math.max(gCam.k,1));
@@ -2864,6 +2878,7 @@ function selectEdge(i){
   gSel={kind:'edge', index:i};
   const e=gEdges[i];
   gNeighbors=new Set([e.s, e.t]);
+  gpDescFull=false; // 切换选中项复位描述折叠（与真实实现一致）
   buildPanel();
 }
 function clearGraphSelection(){
@@ -2882,6 +2897,11 @@ function graphZoomStep(f){
 }
 function resetView(){ clearGraphSelection(); fitView(false); }
 
+/* 走查增强：详情描述折叠 + 展开层级选择（demo 状态） */
+let gpDescFull=false, graphDepth=3;
+function gpToggleDesc(){ gpDescFull=!gpDescFull; buildPanel(); }
+function setGraphDepth(d){ graphDepth=d; document.querySelectorAll('.depth-switch button').forEach(function(b,i){ b.classList.toggle('active', i===d-1); }); toast('展开层级已设为 '+d+' 层'); }
+
 function buildPanel(){
   const body=$('graph-panel-body');
   if(gSel.kind==='node'){
@@ -2894,7 +2914,8 @@ function buildPanel(){
         '<span class="tag" style="background:'+c+'22;color:'+c+';border-color:'+c+'55">'+typeLabel(n.type)+'</span>'+
         '<span class="tag">关联 '+n.deg+' 条</span>'+
       '</div>'+
-      '<div class="gp-row"><span class="gp-k">描述</span><span class="gp-v">'+n.desc+'</span></div>'+
+      '<div class="gp-row"><span class="gp-k">描述</span><span class="gp-v gp-desc'+(String(n.desc).length>120&&!gpDescFull?' clamp':'')+'">'+n.desc+'</span></div>'+
+      (String(n.desc).length>120?'<button class="gp-more" onclick="gpToggleDesc()">'+(gpDescFull?'收起':'查看更多')+'</button>':'')+
       '<div class="gp-row"><span class="gp-k">来源文档</span><span class="gp-v gp-mono">'+n.doc+'</span></div>'+
       '<div class="gp-sub">关联关系（'+rels.length+'）</div>'+
       rels.map(function(x){

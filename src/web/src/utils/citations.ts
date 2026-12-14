@@ -28,25 +28,11 @@ export function srcCounts(c: Citations): { doc: number; ent: number; rel: number
   }
 }
 
-/** 实体类型中文显示名（未知类型原样展示；与 Graph.vue 的 TYPE_LABELS 同源） */
-const TYPE_LABELS: Record<string, string> = {
-  person: '人物',
-  organization: '组织',
-  geo: '地点',
-  event: '事件',
-  category: '类别',
-  technology: '技术',
-  concept: '概念',
-  component: '组件',
-  data: '数据',
-  mechanism: '机制',
-  method: '方法',
-  product: '产品',
-  unknown: '未知',
-}
+import { entityTypeZh } from './entityTypes'
 
+/** 实体类型中文显示名——共享固化映射表（entityTypes.ts），未收录类型原样展示 */
 export function typeLabel(t: string): string {
-  return TYPE_LABELS[t] ?? t
+  return entityTypeZh(t)
 }
 
 // ---------- 正文锚点 ----------

@@ -13,9 +13,10 @@
  * - ?focus= 溯源：search 定位实体 → expand 一层邻居 → 居中 + 脉冲高亮；
  *   from=chat 时显示「返回问答」胶囊
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { graphApi, type GraphData } from '../api/graph'
+import { entityTypeZh } from '../utils/entityTypes'
 import { kbApi } from '../api/kb'
 import { useUiStore } from '../stores/ui'
 import { friendlyMessage } from '../utils/errors'
@@ -95,24 +96,7 @@ const ZOOM_MIN = 0.35
 const ZOOM_MAX = 2.6
 
 /** 实体类型的中文显示名（未知类型原样展示） */
-const TYPE_LABELS: Record<string, string> = {
-  person: '人物',
-  organization: '组织',
-  geo: '地点',
-  event: '事件',
-  category: '类别',
-  technology: '技术',
-  concept: '概念',
-  component: '组件',
-  data: '数据',
-  mechanism: '机制',
-  method: '方法',
-  product: '产品',
-  unknown: '未知',
-}
-
-/** 双主题画布配色（移植原型 GPAL） */
-const PALETTES = {
+/** 双主题画布配色（移植原型 GPAL） */const PALETTES = {
   neuron: {
     bg: '#04100b',
     edge: 'rgba(63,208,140,.32)',
@@ -157,6 +141,8 @@ const errorMsg = ref<string | null>(null)
 const emptyState = ref(false)
 const theme = ref<ThemeName>('neuron')
 const panel = ref<PanelData | null>(null)
+const descFull = ref(false) // 走查增强 #3：详情描述默认收起，切换选中项时复位
+watch(panel, () => (descFull.value = false))
 const legend = ref<LegendItem[]>([])
 const shownCount = ref(0)
 const totalCount = ref(0)
@@ -243,7 +229,8 @@ function colorWithAlpha(t: string, a: number): string {
 }
 
 function typeLabel(t: string): string {
-  return TYPE_LABELS[t] ?? t
+  // 实体类型中文固化（共享映射表，未收录类型原样展示）
+  return entityTypeZh(t)
 }
 
 function hexA(hex: string, a: number): string {
@@ -757,6 +744,11 @@ function clearSelection() {
 
 // ---------- 展开邻居 / 搜索定位 ----------
 
+/** 展开层级（走查增强 #2：热点实体可控连接长度，默认 3 层，工具栏可调 1/2/3）。
+ *  每次展开另有接口节点数上限（EXPAND_LIMIT）与画布 300 上限双重收敛。 */
+const expandDepth = ref<1 | 2 | 3>(3)
+const EXPAND_LIMIT = 120
+
 /** 详情面板「展开邻居」按钮入口（面板里只存 id，回到画布数据取节点） */
 function expandFromPanel() {
   const p = panel.value
@@ -772,7 +764,7 @@ async function expandFromNode(n: CanvasNode) {
   }
   let data: GraphData
   try {
-    data = await graphApi.expand(kbId, n.id, 1)
+    data = await graphApi.expand(kbId, n.id, expandDepth.value, EXPAND_LIMIT)
   } catch (err) {
     toast(friendlyMessage(err), 'err')
     return
@@ -791,7 +783,7 @@ async function locateEntity(label: string) {
   const before = byId.has(label)
   let data: GraphData
   try {
-    data = await graphApi.expand(kbId, label, 1)
+    data = await graphApi.expand(kbId, label, expandDepth.value, EXPAND_LIMIT)
   } catch (err) {
     toast(friendlyMessage(err), 'err')
     return
@@ -1442,6 +1434,18 @@ onBeforeUnmount(() => {
         <button :class="{ active: theme === 'neuron' }" @click="setTheme('neuron')">神经元网络</button>
         <button :class="{ active: theme === 'cosmic' }" @click="setTheme('cosmic')">宇宙星空</button>
       </div>
+      <!-- 展开层级（走查增强 #2）：热点实体的连接长度可控 -->
+      <div class="depth-switch" role="group" aria-label="展开层级">
+        <button
+          v-for="d in ([1, 2, 3] as const)"
+          :key="d"
+          :class="{ active: expandDepth === d }"
+          :title="`展开 ${d} 层邻居`"
+          @click="expandDepth = d"
+        >
+          {{ d }} 层
+        </button>
+      </div>
       <button class="gt-btn" title="放大" @click="zoomStep(1.25)">＋</button>
       <button class="gt-btn" title="缩小" @click="zoomStep(0.8)">－</button>
       <button class="gt-btn" title="重置视图" @click="resetView">重置</button>
@@ -1505,8 +1509,16 @@ onBeforeUnmount(() => {
         </div>
         <div class="gp-row">
           <span class="gp-k">描述</span>
-          <span class="gp-v">{{ panel.description || '暂无描述' }}</span>
+          <!-- 走查增强 #3：长描述收起，超过 5 行截断 + 查看更多（弹窗看全文） -->
+          <span class="gp-v gp-desc" :class="{ clamp: !descFull }">{{ panel.description || '暂无描述' }}</span>
         </div>
+        <button
+          v-if="panel.description && panel.description.length > 120"
+          class="gp-more"
+          @click="descFull = !descFull"
+        >
+          {{ descFull ? '收起' : '查看更多' }}
+        </button>
         <div class="gp-row">
           <span class="gp-k">来源文档</span>
           <span class="gp-v gp-mono">{{ panel.filePath || '未知' }}</span>
@@ -1535,8 +1547,15 @@ onBeforeUnmount(() => {
         </div>
         <div class="gp-row">
           <span class="gp-k">说明</span>
-          <span class="gp-v">{{ panel.description || '暂无说明' }}</span>
+          <span class="gp-v gp-desc" :class="{ clamp: !descFull }">{{ panel.description || '暂无说明' }}</span>
         </div>
+        <button
+          v-if="panel.description && panel.description.length > 120"
+          class="gp-more"
+          @click="descFull = !descFull"
+        >
+          {{ descFull ? '收起' : '查看更多' }}
+        </button>
         <div class="gp-row">
           <span class="gp-k">来源文档</span>
           <span class="gp-v gp-mono">{{ panel.filePath || '未知' }}</span>
