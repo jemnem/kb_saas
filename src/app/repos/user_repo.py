@@ -108,6 +108,25 @@ async def create_user_with_tenant_conn(
         raise ConflictError("该邮箱已被注册", details={"email": email}) from exc
 
 
+async def update_password_conn(
+    conn: asyncpg.Connection, *, email: str, password_hash: str
+) -> asyncpg.Record:
+    """事务内改密码（MVP5 重置密码）：返回用户行，调用方据此签发新令牌。
+
+    外层事务与消费验证码、吊销令牌同事务：任一步失败整体回滚。
+    邮箱不存在时 fetchrow 返回 None（正常链路不会发生——发码/校验已确认注册，
+    返回 None 视为数据异常交给调用方处理）。
+    """
+    return await conn.fetchrow(
+        f'''
+        UPDATE "user" SET password_hash = $1
+        WHERE email = $2
+        RETURNING {_USER_RETURN_COLS}
+        ''',
+        password_hash, email,
+    )
+
+
 # ---------- 刷新令牌 ----------
 
 
@@ -175,6 +194,20 @@ async def mark_refresh_token_used(pool: asyncpg.Pool, token_id: str) -> None:
 async def revoke_all_refresh_tokens(pool: asyncpg.Pool, user_id: str) -> int:
     """吊销某用户全部未作废令牌（登出全端 / 盗用响应）。返回吊销条数。"""
     return await pool.execute(
+        '''
+        UPDATE refresh_token
+        SET revoked_at = $1
+        WHERE user_id = $2 AND revoked_at IS NULL AND used_at IS NULL
+        ''',
+        datetime.now(UTC), user_id,
+    )
+
+
+async def revoke_all_refresh_tokens_conn(
+    conn: asyncpg.Connection, user_id: str
+) -> str:
+    """事务内变体（MVP5 重置密码）：吊销与改密码同事务，回滚时会话状态也还原。"""
+    return await conn.execute(
         '''
         UPDATE refresh_token
         SET revoked_at = $1

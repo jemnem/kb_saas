@@ -1,4 +1,4 @@
-"""认证路由：注册（隐式租户）/ 登录 / 刷新 / 当前用户。
+"""认证路由：注册（隐式租户）/ 登录 / 刷新 / 当前用户 / 忘记密码重置（MVP5）。
 
 规则：
 - 入参一律 Pydantic 边界校验（长度/格式），不信任客户端数据。
@@ -59,6 +59,13 @@ class RegisterIn(BaseModel):
 class LoginIn(BaseModel):
     email: EmailStr = Field(max_length=254)
     password: str = Field(min_length=1, max_length=64)
+
+
+class PasswordResetIn(BaseModel):
+    """MVP5 忘记密码：邮箱 + 验证码 + 新密码（8-64，与注册口径一致）。"""
+    email: EmailStr = Field(max_length=254)
+    code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+    new_password: str = Field(min_length=8, max_length=64)
 
 
 class RefreshIn(BaseModel):
@@ -148,6 +155,38 @@ async def register(body: RegisterIn, response: Response) -> TokenPairOut:
         code=body.code,
         username=body.username,
         password=body.password,
+    )
+    tokens = await _issue_tokens(pool, user)
+    _set_refresh_cookie(response, tokens.refresh_token)
+    return tokens
+
+
+@router.post("/password/reset/code", response_model=EmailCodeOut)
+async def request_password_reset_code(body: EmailCodeIn, request: Request) -> EmailCodeOut:
+    """发送密码重置验证码（MVP5）。
+
+    防枚举方向与注册相反：只给已注册邮箱发码，未注册静默返回统一文案
+    （不泄露注册状态 + 防任意邮箱轰炸）。频控由服务层抛 429。
+    """
+    await email_code_service.send_reset_code(
+        get_pool(), body.email.lower(), _client_ip(request)
+    )
+    return EmailCodeOut(message=email_code_service.MSG_RESET_CODE_SENT)
+
+
+@router.post("/password/reset", response_model=TokenPairOut)
+async def reset_password(body: PasswordResetIn, response: Response) -> TokenPairOut:
+    """验证码重置密码（MVP5）：成功 = 消费码 + 改密码 + 吊销全部旧会话（同事务）。
+
+    返回新令牌对并写 refresh Cookie（自动登录）；旧 access 令牌未吊销但旧
+    refresh 已全下线，且新令牌对立即可用。未注册邮箱无活跃码 → 400 统一文案。
+    """
+    pool = get_pool()
+    user = await email_code_service.reset_password(
+        pool,
+        email=body.email.lower(),
+        code=body.code,
+        new_password=body.new_password,
     )
     tokens = await _issue_tokens(pool, user)
     _set_refresh_cookie(response, tokens.refresh_token)
