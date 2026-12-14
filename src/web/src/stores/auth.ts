@@ -24,13 +24,13 @@ export const useAuthStore = defineStore('auth', {
   },
 
   actions: {
-    async login(username: string, password: string) {
-      const pair = await authApi.login(username, password)
+    async login(email: string, password: string) {
+      const pair = await authApi.login(email, password)
       this._adopt(pair)
     },
 
-    async register(username: string, password: string) {
-      const pair = await authApi.register(username, password)
+    async register(payload: { email: string; code: string; username: string; password: string }) {
+      const pair = await authApi.register(payload)
       this._adopt(pair)
     },
 

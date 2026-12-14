@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onUnmounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { authApi } from '../api/auth'
 import { useAuthStore } from '../stores/auth'
 import { friendlyMessage } from '../utils/errors'
 import { toast } from '../utils/toast'
@@ -12,30 +13,61 @@ const route = useRoute()
 const mode = ref<'login' | 'register'>('login')
 const loading = ref(false)
 const remember = ref(true)
-const form = reactive({ username: '', password: '' })
-const errors = reactive({ username: '', password: '' })
+// 登录：邮箱+密码；注册：邮箱+验证码+昵称+密码（两步式，设计方案 D4）
+const form = reactive({ email: '', code: '', username: '', password: '' })
+const errors = reactive({ email: '', code: '', username: '', password: '' })
+
+// 验证码 60s 倒计时：200 即启动；429/网络错误不启动。切换视图不重置，
+// onUnmounted 统一清理，杜绝计时器叠加
+const countdown = ref(0)
+const sending = ref(false)
+let timer: number | null = null
+
+const _EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 // 会话过期被踢回（401 刷新也失败）时给出提示
 const expired = computed(() => route.query.expired === '1')
 
+function validateEmail(): boolean {
+  errors.email = ''
+  const email = form.email.trim()
+  if (!email) {
+    errors.email = '请输入邮箱'
+  } else if (!_EMAIL_RE.test(email)) {
+    errors.email = '邮箱格式不正确'
+  }
+  return !errors.email
+}
+
 function validate(): boolean {
+  errors.email = ''
+  errors.code = ''
   errors.username = ''
   errors.password = ''
-  if (!form.username.trim()) {
-    errors.username = '请输入用户名'
-  } else if (mode.value === 'register') {
-    if (form.username.length < 3 || form.username.length > 32) {
-      errors.username = '用户名长度 3-32 个字符'
-    } else if (!/^[a-zA-Z0-9_-]+$/.test(form.username)) {
+  const okEmail = validateEmail()
+  if (mode.value === 'register') {
+    const code = form.code.trim()
+    if (!code) {
+      errors.code = '请输入验证码'
+    } else if (!/^\d{6}$/.test(code)) {
+      errors.code = '验证码为 6 位数字'
+    }
+    if (!form.username.trim()) {
+      errors.username = '请输入昵称'
+    } else if (form.username.trim().length < 3 || form.username.trim().length > 32) {
+      errors.username = '昵称长度 3-32 个字符'
+    } else if (!/^[a-zA-Z0-9_-]+$/.test(form.username.trim())) {
       errors.username = '仅支持字母、数字、下划线和连字符'
     }
-  }
-  if (!form.password) {
+    if (!form.password) {
+      errors.password = '请输入密码'
+    } else if (form.password.length < 8 || form.password.length > 64) {
+      errors.password = '密码长度 8-64 位'
+    }
+  } else if (!form.password) {
     errors.password = '请输入密码'
-  } else if (mode.value === 'register' && form.password.length < 8) {
-    errors.password = '密码至少 8 位'
   }
-  return !errors.username && !errors.password
+  return okEmail && !errors.code && !errors.username && !errors.password
 }
 
 async function submit() {
@@ -43,11 +75,16 @@ async function submit() {
   loading.value = true
   try {
     if (mode.value === 'login') {
-      await auth.login(form.username, form.password)
+      await auth.login(form.email.trim(), form.password)
       toast('登录成功。令牌存于内存 + Pinia store，刷新令牌走 HttpOnly Cookie——不落 localStorage。')
     } else {
-      await auth.register(form.username, form.password)
-      toast('注册成功，已为你创建默认空间。')
+      await auth.register({
+        email: form.email.trim(),
+        code: form.code.trim(),
+        username: form.username.trim(),
+        password: form.password,
+      })
+      toast('注册成功，已自动登录并创建你的默认空间。')
     }
     router.push((route.query.redirect as string) ?? '/')
   } catch (err) {
@@ -57,8 +94,38 @@ async function submit() {
   }
 }
 
+async function sendCode() {
+  // 前端预校验邮箱不过不发请求；倒计时期间按钮 disabled 防连点
+  if (countdown.value > 0 || sending.value) return
+  if (!validateEmail()) return
+  sending.value = true
+  try {
+    await authApi.sendRegisterCode(form.email.trim())
+    countdown.value = 60
+    timer = window.setInterval(() => {
+      countdown.value--
+      if (countdown.value <= 0 && timer !== null) {
+        clearInterval(timer)
+        timer = null
+      }
+    }, 1000)
+    toast('验证码已发送，请查收邮件（10 分钟内有效）。若未收到，请确认邮箱是否已被注册。')
+  } catch (err) {
+    // 429/网络错误：提示文案，不启动倒计时，按钮恢复可点
+    toast(friendlyMessage(err), 'err')
+  } finally {
+    sending.value = false
+  }
+}
+
+onUnmounted(() => {
+  if (timer !== null) clearInterval(timer)
+})
+
 function switchMode() {
   mode.value = mode.value === 'login' ? 'register' : 'login'
+  errors.email = ''
+  errors.code = ''
   errors.username = ''
   errors.password = ''
 }
@@ -82,22 +149,58 @@ function forgotPassword() {
       <p>多租户知识库 SaaS。上传文档，等待引擎解析入图，然后在对话框里用自然语言提问——答案带引用，逐字而来。</p>
     </div>
 
-    <!-- 右：登录卡 -->
+    <!-- 右：登录卡（登录/注册双视图切换） -->
     <div class="login-panel">
-      <form class="login-card" novalidate @submit.prevent="submit">        <h2>{{ mode === 'login' ? '欢迎回来' : '创建账号' }}</h2>
+      <form class="login-card" novalidate @submit.prevent="submit">
+        <div class="auth-tabs">
+          <button type="button" class="auth-tab" :class="{ active: mode === 'login' }" @click="mode !== 'login' && switchMode()">登 录</button>
+          <button type="button" class="auth-tab" :class="{ active: mode === 'register' }" @click="mode !== 'register' && switchMode()">注 册</button>
+        </div>
+        <h2>{{ mode === 'login' ? '欢迎回来' : '创建账号' }}</h2>
         <div class="sub">
-          {{ mode === 'login' ? '登录以进入你的知识库工作台' : '注册即自动创建你的默认空间' }}
+          {{ mode === 'login' ? '登录以进入你的知识库工作台' : '邮箱验证码注册，自动创建你的默认空间' }}
         </div>
 
         <div v-if="expired" class="expired-banner">登录已失效，请重新登录</div>
 
-        <div class="field" :class="{ invalid: errors.username }">
-          <label>用户名</label>
+        <div class="field" :class="{ invalid: errors.email }">
+          <label>邮箱</label>
+          <input
+            v-model="form.email"
+            class="input"
+            type="email"
+            placeholder="you@example.com"
+            autocomplete="email"
+            :maxlength="254"
+          />
+          <div class="err-msg">{{ errors.email }}</div>
+        </div>
+
+        <div v-if="mode === 'register'" class="field" :class="{ invalid: errors.code }">
+          <label>验证码</label>
+          <div class="code-row">
+            <input
+              v-model="form.code"
+              class="input"
+              placeholder="6 位数字"
+              autocomplete="one-time-code"
+              inputmode="numeric"
+              :maxlength="6"
+            />
+            <button class="btn-ghost" type="button" :disabled="countdown > 0 || sending" @click="sendCode">
+              {{ sending ? '发送中…' : countdown > 0 ? `${countdown}s 后重发` : '获取验证码' }}
+            </button>
+          </div>
+          <div class="err-msg">{{ errors.code }}</div>
+        </div>
+
+        <div v-if="mode === 'register'" class="field" :class="{ invalid: errors.username }">
+          <label>昵称</label>
           <input
             v-model="form.username"
             class="input"
-            placeholder="admin"
-            autocomplete="username"
+            placeholder="怎么称呼你"
+            autocomplete="nickname"
             :maxlength="32"
           />
           <div class="err-msg">{{ errors.username }}</div>
@@ -110,22 +213,23 @@ function forgotPassword() {
             class="input"
             type="password"
             placeholder="••••••••"
-            autocomplete="current-password"
+            :autocomplete="mode === 'login' ? 'current-password' : 'new-password'"
             :maxlength="64"
           />
           <div class="err-msg">{{ errors.password }}</div>
         </div>
 
-        <div class="login-extra">
+        <div v-if="mode === 'login'" class="login-extra">
           <span class="remember">
             <span class="switch" :class="{ on: remember }" @click="remember = !remember"></span>
             记住我
           </span>
           <a href="javascript:void(0)" @click="forgotPassword">忘记密码？</a>
         </div>
+        <div v-else class="login-extra-spacer"></div>
 
         <button class="btn-primary" type="submit" :disabled="loading">
-          {{ loading ? '登录中…' : mode === 'login' ? '登 录' : '注 册' }}
+          {{ loading ? (mode === 'login' ? '登录中…' : '注册中…') : mode === 'login' ? '登 录' : '注 册并进入' }}
         </button>
 
         <div class="login-switch">

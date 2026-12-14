@@ -263,6 +263,81 @@
   text-decoration: underline;
 }
 
+/* ---------- 注册视图（MVP4，与 mvp4-prototype.html 对应） ---------- */
+.auth-tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 24px;
+  background: var(--paper);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 4px;
+}
+
+.auth-tab {
+  flex: 1;
+  padding: 9px 0;
+  font-size: 14px;
+  font-family: inherit;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.auth-tab:hover {
+  color: var(--ink);
+}
+
+.auth-tab.active {
+  background: var(--surface);
+  color: var(--brand-deep);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  font-weight: 500;
+}
+
+.code-row {
+  display: flex;
+  gap: 8px;
+}
+
+.code-row .input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 获取验证码按钮（对应原型 .btn.btn-ghost） */
+.btn-ghost {
+  flex-shrink: 0;
+  padding: 0 14px;
+  font-size: 13px;
+  white-space: nowrap;
+  font-family: inherit;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.btn-ghost:hover:not(:disabled) {
+  border-color: var(--brand);
+  color: var(--brand);
+}
+
+.btn-ghost:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* 注册视图没有「记住我/忘记密码」行，占位保持按钮间距一致 */
+.login-extra-spacer {
+  margin: 8px 0 24px;
+}
+
 /* ---------- 响应式 ---------- */
 @media (max-width: 960px) {
   .login-brand {
