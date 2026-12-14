@@ -20,19 +20,23 @@ from asyncpg.exceptions import UniqueViolationError
 from app.errors import ConflictError
 
 # 返回行的列清单（调用方按这些键取值）：
-# 用户行: id, tenant_id, username, role, password_hash, created_at
-# 归属行: id, tenant_id, username, role, password_hash, tenant_name, tenant_status
+# 用户行: id, tenant_id, email, username, role, password_hash, created_at
+# 归属行: id, tenant_id, email, username, role, password_hash, tenant_name, tenant_status
 
-_USER_COLS = 'u.id, u.tenant_id, u.username, u.role, u.password_hash, u.created_at'
+_USER_COLS = 'u.id, u.tenant_id, u.email, u.username, u.role, u.password_hash, u.created_at'
 # INSERT ... RETURNING 上下文里没有表别名，列名必须裸写
-_USER_RETURN_COLS = 'id, tenant_id, username, role, password_hash, created_at'
+_USER_RETURN_COLS = 'id, tenant_id, email, username, role, password_hash, created_at'
 
 
-async def get_user_by_username(pool: asyncpg.Pool, username: str) -> asyncpg.Record | None:
-    """登录路径：按用户名查用户（含密码哈希）。不存在返回 None（调用方统一报 401）。"""
+async def get_user_by_email(pool: asyncpg.Pool, email: str) -> asyncpg.Record | None:
+    """登录路径：按邮箱查用户（含密码哈希）。不存在返回 None（调用方统一报 401）。
+
+    MVP4 起邮箱是唯一登录账号（落库前已统一小写），查询不再做 lower 处理——
+    防御性 lower 会掩盖写入侧的归一漏洞，归一只在写入边界做一次。
+    """
     return await pool.fetchrow(
-        f'SELECT {_USER_COLS} FROM "user" u WHERE u.username = $1',
-        username,
+        f'SELECT {_USER_COLS} FROM "user" u WHERE u.email = $1',
+        email,
     )
 
 
@@ -56,13 +60,15 @@ async def get_user_with_tenant(pool: asyncpg.Pool, user_id: str) -> asyncpg.Reco
 async def create_user_with_tenant(
     pool: asyncpg.Pool,
     *,
+    email: str,
     username: str,
     password_hash: str,
     tenant_name: str,
 ) -> asyncpg.Record:
     """注册：隐式租户模式——一个事务里建默认租户 + owner 用户。
 
-    返回新用户行。用户名冲突抛 ConflictError（唯一约束是数据层事实）。
+    返回新用户行。邮箱冲突抛 ConflictError（唯一约束是数据层事实）。
+    email 必须已归一小写（归一在服务层写入边界做，仓储不做二次处理）。
     """
     async with pool.acquire() as conn:
         async with conn.transaction():
@@ -73,14 +79,14 @@ async def create_user_with_tenant(
             try:
                 return await conn.fetchrow(
                     f'''
-                    INSERT INTO "user" (tenant_id, username, role, password_hash)
-                    VALUES ($1, $2, 'owner', $3)
+                    INSERT INTO "user" (tenant_id, email, username, role, password_hash)
+                    VALUES ($1, $2, $3, 'owner', $4)
                     RETURNING {_USER_RETURN_COLS}
                     ''',
-                    tenant_id, username, password_hash,
+                    tenant_id, email, username, password_hash,
                 )
             except UniqueViolationError as exc:
-                raise ConflictError("用户名已存在", details={"username": username}) from exc
+                raise ConflictError("该邮箱已被注册", details={"email": email}) from exc
 
 
 # ---------- 刷新令牌 ----------

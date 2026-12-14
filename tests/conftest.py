@@ -136,14 +136,17 @@ async def owner(client, app_runtime):
     """
     _app, pool = app_runtime
     username = f"u_{uuid.uuid4().hex[:10]}"
+    email = f"{username}@example.org"
     r = await client.post(
-        "/auth/register", json={"username": username, "password": "passw0rd123"}
+        "/auth/register",
+        json={"email": email, "username": username, "password": "passw0rd123"},
     )
     assert r.status_code == 201, r.text
     token = r.json()["access_token"]
-    row = await pool.fetchrow('SELECT id AS user_id, tenant_id FROM "user" WHERE username=$1', username)
+    row = await pool.fetchrow('SELECT id AS user_id, tenant_id FROM "user" WHERE email=$1', email)
     return {
         "username": username,
+        "email": email,
         "token": token,
         "headers": {"Authorization": f"Bearer {token}"},
         "user_id": str(row["user_id"]),

@@ -82,7 +82,8 @@ async def main() -> int:
     async with httpx.AsyncClient(timeout=300) as client:
         # 1. 注册（隐式租户）
         r = await client.post(
-            f"{BASE}/auth/register", json={"username": username, "password": "passw0rd123"}
+            f"{BASE}/auth/register",
+        json={"email": f"{username}@example.org", "username": username, "password": "passw0rd123"},
         )
         assert r.status_code == 201, r.text
         token = r.json()["access_token"]

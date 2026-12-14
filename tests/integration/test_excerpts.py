@@ -132,11 +132,13 @@ async def test_excerpt_cross_user_404(client, app_runtime, owner):
 
     # 第二个用户搬进同一租户（隐式租户模型下注册各自建租户，需手动合并）
     peer_name = f"x_{uuid.uuid4().hex[:10]}"
+    peer_email = f"{peer_name}@example.org"
     r = await client.post("/auth/register",
-                          json={"username": peer_name, "password": "passw0rd123"})
+                          json={"email": peer_email, "username": peer_name,
+                                "password": "passw0rd123"})
     assert r.status_code == 201, r.text
     peer_token = r.json()["access_token"]
-    peer_id = (await pool.fetchrow('SELECT id FROM "user" WHERE username=$1', peer_name))["id"]
+    peer_id = (await pool.fetchrow('SELECT id FROM "user" WHERE email=$1', peer_email))["id"]
     await pool.execute('UPDATE "user" SET tenant_id=$1 WHERE id=$2',
                        owner["tenant_id"], peer_id)
     PH = {"Authorization": f"Bearer {peer_token}"}

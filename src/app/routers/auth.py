@@ -17,7 +17,7 @@ import re
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Request, Response, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field
 
 from app.auth.deps import CurrentUser, current_user
 from app.auth.jwt import (
@@ -42,13 +42,15 @@ _USERNAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
 
 
 class RegisterIn(BaseModel):
+    # MVP4 起邮箱是唯一登录账号；验证码校验在 Stage 2 接口层接入
+    email: EmailStr = Field(max_length=254)
     username: str = Field(min_length=3, max_length=32, pattern=r"^[a-zA-Z0-9_-]+$")
     # 明文密码只在内存存在数百毫秒（够算一次哈希），永不落库/进日志
     password: str = Field(min_length=8, max_length=64)
 
 
 class LoginIn(BaseModel):
-    username: str = Field(min_length=1, max_length=32)
+    email: EmailStr = Field(max_length=254)
     password: str = Field(min_length=1, max_length=64)
 
 
@@ -75,6 +77,7 @@ def _set_refresh_cookie(response: Response, raw: str) -> None:
 
 class UserOut(BaseModel):
     id: str
+    email: str
     username: str
     role: str
     tenant_id: str
@@ -103,6 +106,7 @@ async def register(body: RegisterIn, response: Response) -> TokenPairOut:
     pool = get_pool()
     user = await user_repo.create_user_with_tenant(
         pool,
+        email=body.email.lower(),
         username=body.username,
         password_hash=password_hasher.hash(body.password),
         tenant_name=f"{body.username}的默认空间",
@@ -115,13 +119,13 @@ async def register(body: RegisterIn, response: Response) -> TokenPairOut:
 @router.post("/login", response_model=TokenPairOut)
 async def login(body: LoginIn, response: Response) -> TokenPairOut:
     pool = get_pool()
-    user = await user_repo.get_user_by_username(pool, body.username)
+    user = await user_repo.get_user_by_email(pool, body.email.lower())
     if user is None:
-        # 用户不存在也做一次哈希校验：响应耗时与"密码错"对齐，堵用户名枚举
+        # 用户不存在也做一次哈希校验：响应耗时与"密码错"对齐，堵邮箱枚举
         password_hasher.verify(body.password, _DUMMY_HASH)
-        raise UnauthorizedError("用户名或密码错误")
+        raise UnauthorizedError("邮箱或密码错误")
     if not password_hasher.verify(body.password, user["password_hash"]):
-        raise UnauthorizedError("用户名或密码错误")
+        raise UnauthorizedError("邮箱或密码错误")
     tokens = await _issue_tokens(pool, user)
     _set_refresh_cookie(response, tokens.refresh_token)
     return tokens
@@ -173,6 +177,7 @@ async def refresh(
 async def me(user: CurrentUser = Depends(current_user)) -> UserOut:
     return UserOut(
         id=user.id,
+        email=user.email,
         username=user.username,
         role=user.role,
         tenant_id=user.tenant_id,
@@ -198,6 +203,7 @@ async def _issue_tokens(pool, user) -> TokenPairOut:
         refresh_token=raw,
         user=UserOut(
             id=str(full["id"]),
+            email=full["email"],
             username=full["username"],
             role=full["role"],
             tenant_id=str(full["tenant_id"]),

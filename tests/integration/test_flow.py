@@ -26,7 +26,8 @@ EN_DOC = "kb-saas e2e document about graph retrieval"
 
 async def _register(client: httpx.AsyncClient) -> dict:
     r = await client.post(
-        "/auth/register", json={"username": f"i_{uuid.uuid4().hex[:10]}", "password": PASSWORD}
+        "/auth/register",
+        json={"email": f"i_{uuid.uuid4().hex[:10]}@example.org", "username": f"i_{uuid.uuid4().hex[:10]}", "password": PASSWORD},
     )
     assert r.status_code == 201, r.text
     return {"headers": {"Authorization": f"Bearer {r.json()['access_token']}"}, "tokens": r.json()}
@@ -91,16 +92,23 @@ async def test_auth_full_cycle(client, app_runtime):
     """
     _app, pool = app_runtime
     username = "auth_" + uuid.uuid4().hex[:10]
-    r = await client.post("/auth/register", json={"username": username, "password": PASSWORD})
+    email = f"{username}@example.org"
+    r = await client.post(
+        "/auth/register",
+        json={"email": email, "username": username, "password": PASSWORD},
+    )
     assert r.status_code == 201, r.text
     tokens = r.json()
     H = {"Authorization": f"Bearer {tokens['access_token']}"}
 
-    # 同名重注册 409（隐式租户模型下重名即冲突）
-    r = await client.post("/auth/register", json={"username": username, "password": PASSWORD})
+    # 同邮箱重注册 409（隐式租户模型下邮箱唯一即冲突）
+    r = await client.post(
+        "/auth/register",
+        json={"email": email, "username": username, "password": PASSWORD},
+    )
     assert r.status_code == 409
-    # 错密码 401（用户名枚举双防御：不区分"无此用户/密码错"）
-    r = await client.post("/auth/login", json={"username": username, "password": "wrong-pass"})
+    # 错密码 401（邮箱枚举双防御：不区分"无此邮箱/密码错"）
+    r = await client.post("/auth/login", json={"email": email, "password": "wrong-pass"})
     assert r.status_code == 401
     # me：令牌换身份
     r = await client.get("/auth/me", headers=H)

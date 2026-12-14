@@ -48,3 +48,19 @@ users 表重建为邮箱唯一账号模型；新增 email_verification 验证码
 - **回退 migration 后必须同步删主库 schema_migrations 登记行**（007 残留登记挡 007_excerpt 的教训）；
 - users 重建后其余模块（query、doc、excerpt、conversation 各 repo）凡 SELECT users 的 SQL 都引用了列清单——重建列不变则无需改，但**必须跑一遍全量 import 冒烟**确认无残留 username-only 查询；
 - asyncpg 返回 TIMESTAMPTZ 是 aware datetime，与 `datetime.now(UTC)` 比较时区必须一致。
+
+---
+
+## 执行记录（2026-12-14，与原方案的偏差沉淀）
+
+1. **表名是 `"user"`（单数带引号），非设计方案的 `users`**——实现以真实 schema 为准。
+2. **users 重建方式从 DROP+CREATE 改为「清空数据 + ALTER」**：`conversation_session`/`excerpt`/`usage_counter`/`doc_meta`/`refresh_token` 五张表有指向 `"user"` 的外键，`DROP ... CASCADE` 会把业务表一起炸掉。清空全部依赖行后换约束，终态与重建一致（email NOT NULL UNIQUE、username 去唯一）。
+3. **新增 `doc_meta` 清空**（原方案遗漏）：`doc_meta.updated_by NOT NULL` 引用 user；清行后文档显示名回落引擎原文件名，LightRAG 存储不受影响。
+4. **IP 限频不复用 `rate_limit_window`**：该表主键含 `tenant_id NOT NULL` 外键，发码发生在认证前无租户可挂。migration 011 新增同构的 `email_code_ip_window (ip, window_start, count)`。
+5. **回退文件放 `migrations/down/` 子目录**：`migrate.py` 与测试 conftest 都按非递归 `glob("*.sql")` 执行平级文件，放平级会被当成 up 迁移误跑。
+6. **新增依赖 email-validator**（Pydantic EmailStr 的校验后端）：requirements.txt / lock 同步。
+7. **auth.py 最小适配随 Stage 1 提交**（换数据通道：RegisterIn/LoginIn 加 email、UserOut/CurrentUser 加 email 字段、login 查 get_user_by_email、email 落库前统一小写），验证码接口仍在 Stage 2——否则仓储签名变更会让本阶段测试库无法保持全绿。
+8. **测试邮箱域名用 `@example.org`**：email-validator 拒收保留域名（`.local`/`.test`/`example.com` 也被拒），`example.org` 是实测可过的保留域名。
+9. **PG 的 UNIQUE 是字节级精确匹配**：大小写归一只能在写入边界（路由层 `.lower()`）做，仓储如实存取；有单测固化该事实。
+
+验证结果：migration 011 主库应用成功（schema_migrations 登记 id=11）；reset 脚本重复执行两遍幂等；pytest 全量 57 绿（新增仓储单测 10 个）。

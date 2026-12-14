@@ -84,6 +84,13 @@ class Settings:
     smtp_sender: str = field(default="")
     smtp_sender_name: str = field(default="KB SaaS")
 
+    # 邮箱验证码（MVP4）：有效期/错码上限/重发间隔/每日上限/IP 限频
+    email_code_ttl_minutes: int = field(default=10)
+    email_code_max_attempts: int = field(default=5)
+    email_code_resend_seconds: int = field(default=60)
+    email_code_daily_limit: int = field(default=5)
+    rate_limit_email_code_per_minute: int = field(default=5)
+
 
 def _get(key: str, default: str | None = None) -> str:
     value = os.getenv(key, default)
@@ -138,6 +145,11 @@ def load_settings() -> Settings:
         smtp_password=_get("SMTP_PASSWORD", ""),
         smtp_sender=_get("SMTP_SENDER", ""),
         smtp_sender_name=_get("SMTP_SENDER_NAME", "KB SaaS"),
+        email_code_ttl_minutes=int(_get("EMAIL_CODE_TTL_MINUTES", "10")),
+        email_code_max_attempts=int(_get("EMAIL_CODE_MAX_ATTEMPTS", "5")),
+        email_code_resend_seconds=int(_get("EMAIL_CODE_RESEND_SECONDS", "60")),
+        email_code_daily_limit=int(_get("EMAIL_CODE_DAILY_LIMIT", "5")),
+        rate_limit_email_code_per_minute=int(_get("RATE_LIMIT_EMAIL_CODE_PER_MINUTE", "5")),
     )
 
 
