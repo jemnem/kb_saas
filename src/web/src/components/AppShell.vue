@@ -35,6 +35,7 @@ const crumb = computed(() => {
     kbs: '知识库',
     documents: '文档管理',
     chat: '智能问答',
+    graph: '知识图谱',
   }
   const base = titles[activeNav.value] ?? '知识库'
   const kb = ui.selectedKb?.name
@@ -83,6 +84,10 @@ function doLogout() {
         <button class="nav-item" :class="{ active: activeNav === 'chat' }" @click="go('chat')">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a8 8 0 0 1-8 8H4l2.5-3A8 8 0 1 1 21 12z" /><path d="M9 11h6M9 14h4" /></svg>
           智能问答
+        </button>
+        <button class="nav-item" :class="{ active: activeNav === 'graph' }" @click="go('graph')">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="5" cy="6" r="2.2" /><circle cx="19" cy="6" r="2.2" /><circle cx="12" cy="18" r="2.2" /><path d="M6.6 7.6l4 8M17.4 7.6l-4 8M7.2 6h9.6" /></svg>
+          知识图谱
         </button>
       </nav>
       <div class="side-foot">多租户知识库平台</div>

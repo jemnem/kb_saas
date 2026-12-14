@@ -1,0 +1,491 @@
+/* 知识图谱页 —— 移植原型 docs/prototypes/mvp3-prototype.html 图谱区样式（457-533、718-728 行） */
+
+/* 画布容器：填满内容区（高度口径与问答页一致），圆角卡片包住深色画布 */
+.graph-wrap {
+  position: relative;
+  height: calc(100vh - 136px);
+  min-height: 420px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: #04100b;
+}
+
+.graph-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: default;
+}
+.graph-canvas.grabbing {
+  cursor: grabbing !important;
+}
+.graph-canvas.pointer {
+  cursor: pointer !important;
+}
+
+/* ---------- 加载 / 错误 / 空态 ---------- */
+.graph-state {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  color: rgba(235, 244, 239, 0.75);
+  font-size: 13px;
+  text-align: center;
+  padding: 20px;
+}
+.graph-state-main {
+  font-size: 15px;
+  color: rgba(235, 244, 239, 0.9);
+  font-family: var(--font-display);
+}
+.graph-state :deep(.btn-plain) {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: rgba(255, 255, 255, 0.85);
+}
+.graph-state :deep(.btn-plain:hover) {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: var(--brand);
+  color: #fff;
+}
+.graph-state-spinner {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 2px solid rgba(63, 208, 140, 0.25);
+  border-top-color: #3fd08c;
+  animation: gspin 0.8s linear infinite;
+}
+@keyframes gspin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ---------- 截断提示（顶部胶囊） ---------- */
+.graph-cap {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  top: 10px;
+  font-size: 11.5px;
+  color: rgba(235, 244, 239, 0.88);
+  background: rgba(0, 0, 0, 0.38);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  padding: 4px 12px;
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: 5;
+  white-space: nowrap;
+}
+
+/* ---------- 工具栏 ---------- */
+.graph-toolbar {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  z-index: 15;
+  transition: right 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.graph-wrap.panel-open .graph-toolbar {
+  right: 334px;
+}
+.theme-switch {
+  display: flex;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+  overflow: hidden;
+  backdrop-filter: blur(6px);
+}
+.theme-switch button {
+  padding: 6px 13px;
+  font-size: 12px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  color: rgba(255, 255, 255, 0.55);
+  transition: 0.15s;
+}
+.theme-switch button.active {
+  background: var(--brand);
+  color: #fff;
+}
+.gt-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  color: rgba(255, 255, 255, 0.75);
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+  backdrop-filter: blur(6px);
+  transition: 0.15s;
+}
+.gt-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+
+/* ---------- 图例（实体类型筛选） ---------- */
+.graph-filter {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  z-index: 15;
+  background: rgba(6, 12, 9, 0.72);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  padding: 12px 14px;
+  min-width: 148px;
+  max-height: 46%;
+  overflow: auto;
+}
+.gf-head {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.5);
+  margin-bottom: 8px;
+  font-family: var(--font-display);
+}
+.gf-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.85);
+  padding: 3px 0;
+  cursor: pointer;
+}
+.gf-row input {
+  accent-color: var(--brand);
+}
+.gf-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+/* ---------- 操作提示 ---------- */
+.graph-hint {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 15;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.4);
+  background: rgba(6, 12, 9, 0.55);
+  padding: 5px 14px;
+  border-radius: 999px;
+  backdrop-filter: blur(6px);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* ---------- 返回问答胶囊（溯源联动） ---------- */
+.graph-back {
+  position: absolute;
+  left: 14px;
+  bottom: 12px;
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--paper);
+  border: 1px solid var(--brand-line);
+  border-radius: 999px;
+  padding: 8px 16px;
+  box-shadow: 0 10px 30px rgba(15, 40, 25, 0.28);
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--brand-deep);
+  animation: gbIn 0.25s ease-out;
+}
+@keyframes gbIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.graph-back:hover {
+  border-color: var(--brand);
+}
+.graph-back b {
+  font-weight: 700;
+}
+.gb-x {
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 2px;
+}
+.gb-x:hover {
+  color: var(--danger);
+}
+
+/* ---------- 详情面板 ---------- */
+.graph-panel {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 320px;
+  z-index: 20;
+  background: rgba(6, 12, 9, 0.84);
+  backdrop-filter: blur(14px);
+  border-left: 1px solid rgba(255, 255, 255, 0.12);
+  transform: translateX(103%);
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+  padding: 20px;
+  overflow: auto;
+  color: rgba(255, 255, 255, 0.85);
+}
+.graph-panel.open {
+  transform: none;
+}
+.gp-close {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  font-size: 20px;
+  color: rgba(255, 255, 255, 0.5);
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 4px 8px;
+}
+.gp-close:hover {
+  color: #fff;
+}
+.gp-title {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 19px;
+  color: #fff;
+  margin: 6px 0 10px;
+  padding-right: 24px;
+  word-break: break-all;
+}
+.gp-tags {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+.gp-tags .tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  padding: 1px 9px;
+  border-radius: 4px;
+  line-height: 20px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.75);
+}
+.gp-row {
+  margin-bottom: 12px;
+}
+.gp-k {
+  display: block;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.45);
+  margin-bottom: 3px;
+}
+.gp-v {
+  font-size: 13px;
+  line-height: 1.7;
+  color: rgba(255, 255, 255, 0.88);
+  word-break: break-all;
+}
+.gp-mono {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #9fd0ff;
+}
+.gp-sub {
+  font-family: var(--font-display);
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.6);
+  margin: 16px 0 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  padding-top: 12px;
+}
+.gp-rel {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.8);
+  margin-bottom: 3px;
+  border: 1px solid transparent;
+  transition: 0.12s;
+}
+.gp-rel:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.15);
+}
+.gp-rel-type {
+  flex-shrink: 0;
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: rgba(63, 208, 140, 0.16);
+  color: #7dffbe;
+  border: 1px solid rgba(63, 208, 140, 0.3);
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gp-rel-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gp-expand {
+  width: 100%;
+  margin-top: 16px;
+  padding: 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 12px;
+  background: rgba(63, 208, 140, 0.12);
+  border: 1px dashed rgba(63, 208, 140, 0.45);
+  color: #7dffbe;
+  transition: 0.15s;
+}
+.gp-expand:hover {
+  background: rgba(63, 208, 140, 0.22);
+  color: #fff;
+}
+
+/* ---------- 搜索抽屉 ---------- */
+.graph-search {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 340px;
+  z-index: 19;
+  background: rgba(6, 12, 9, 0.86);
+  backdrop-filter: blur(14px);
+  border-right: 1px solid rgba(255, 255, 255, 0.12);
+  transform: translateX(-104%);
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+  padding: 18px;
+  overflow: auto;
+  color: rgba(255, 255, 255, 0.85);
+}
+.graph-search.open {
+  transform: none;
+}
+.gs-head {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 16px;
+  color: #fff;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.gs-close {
+  font-size: 20px;
+  color: rgba(255, 255, 255, 0.5);
+  cursor: pointer;
+  padding: 2px 8px;
+}
+.gs-close:hover {
+  color: #fff;
+}
+.gs-input {
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.07);
+  color: #fff;
+  font-family: inherit;
+  font-size: 13px;
+  margin-bottom: 10px;
+}
+.gs-input:focus {
+  border-color: var(--brand);
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(14, 107, 67, 0.25);
+}
+.gs-input::placeholder {
+  color: rgba(255, 255, 255, 0.35);
+}
+.gs-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 13px;
+  margin-bottom: 2px;
+  border: 1px solid transparent;
+  transition: 0.12s;
+}
+.gs-item:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(63, 208, 140, 0.35);
+}
+.gs-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #3fd08c;
+  box-shadow: 0 0 6px #3fd08c;
+}
+.gs-name {
+  color: #fff;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gs-empty {
+  color: rgba(255, 255, 255, 0.4);
+  font-size: 12px;
+  padding: 14px 4px;
+  text-align: center;
+}
+
+/* ---------- 小屏适配 ---------- */
+@media (max-width: 860px) {
+  .graph-filter {
+    top: 64px;
+  }
+  .graph-hint {
+    display: none;
+  }
+}
