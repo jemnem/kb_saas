@@ -25,9 +25,14 @@ EN_DOC = "kb-saas e2e document about graph retrieval"
 
 
 async def _register(client: httpx.AsyncClient) -> dict:
+    from tests.conftest import TEST_CODE, request_email_code
+
+    name = f"i_{uuid.uuid4().hex[:10]}"
+    email = f"{name}@example.org"
+    await request_email_code(client, email)
     r = await client.post(
         "/auth/register",
-        json={"email": f"i_{uuid.uuid4().hex[:10]}@example.org", "username": f"i_{uuid.uuid4().hex[:10]}", "password": PASSWORD},
+        json={"email": email, "code": TEST_CODE, "username": name, "password": PASSWORD},
     )
     assert r.status_code == 201, r.text
     return {"headers": {"Authorization": f"Bearer {r.json()['access_token']}"}, "tokens": r.json()}
@@ -93,20 +98,24 @@ async def test_auth_full_cycle(client, app_runtime):
     _app, pool = app_runtime
     username = "auth_" + uuid.uuid4().hex[:10]
     email = f"{username}@example.org"
+    from tests.conftest import TEST_CODE, request_email_code
+
+    await request_email_code(client, email)
     r = await client.post(
         "/auth/register",
-        json={"email": email, "username": username, "password": PASSWORD},
+        json={"email": email, "code": TEST_CODE, "username": username, "password": PASSWORD},
     )
     assert r.status_code == 201, r.text
     tokens = r.json()
     H = {"Authorization": f"Bearer {tokens['access_token']}"}
 
-    # 同邮箱重注册 409（隐式租户模型下邮箱唯一即冲突）
+    # 重放已消费的验证码 → 400（已注册邮箱防枚举拿不到新码，409 只在并发
+    # 注册竞态出现，由 test_email_register.py 用抢先建用户的对手模拟覆盖）
     r = await client.post(
         "/auth/register",
-        json={"email": email, "username": username, "password": PASSWORD},
+        json={"email": email, "code": TEST_CODE, "username": username, "password": PASSWORD},
     )
-    assert r.status_code == 409
+    assert r.status_code == 400
     # 错密码 401（邮箱枚举双防御：不区分"无此邮箱/密码错"）
     r = await client.post("/auth/login", json={"email": email, "password": "wrong-pass"})
     assert r.status_code == 401

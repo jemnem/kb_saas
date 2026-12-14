@@ -39,7 +39,10 @@ CREATE TABLE email_verification (
     expires_at  TIMESTAMPTZ NOT NULL,
     -- 非空 = 已消费/已作废（一次性）
     consumed_at TIMESTAMPTZ,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- 仅 dev 调试：EMAIL_CODE_DEBUG_PLAINTEXT=1 且 APP_ENV=dev 时写入明文，
+    -- 供 smoke/e2e 脚本回读取码；生产恒为 NULL（服务层双重条件守卫）
+    debug_plaintext TEXT
 );
 CREATE INDEX idx_email_verification_email
     ON email_verification (email, created_at DESC);

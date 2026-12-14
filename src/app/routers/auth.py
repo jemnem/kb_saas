@@ -31,6 +31,7 @@ from app.errors import UnauthorizedError
 from app.logging import get_logger
 from app.repos import user_repo
 from app.security import password_hasher
+from app.services import email_code_service
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -41,9 +42,18 @@ _USERNAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
 # ---------- 请求/响应模型（边界校验只在这里做） ----------
 
 
-class RegisterIn(BaseModel):
-    # MVP4 起邮箱是唯一登录账号；验证码校验在 Stage 2 接口层接入
+class EmailCodeIn(BaseModel):
     email: EmailStr = Field(max_length=254)
+
+
+class EmailCodeOut(BaseModel):
+    message: str
+
+
+class RegisterIn(BaseModel):
+    # MVP4 起邮箱是唯一登录账号，注册必须携带邮箱验证码（两步式，设计方案 D4）
+    email: EmailStr = Field(max_length=254)
+    code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
     username: str = Field(min_length=3, max_length=32, pattern=r"^[a-zA-Z0-9_-]+$")
     # 明文密码只在内存存在数百毫秒（够算一次哈希），永不落库/进日志
     password: str = Field(min_length=8, max_length=64)
@@ -100,16 +110,41 @@ class RefreshedOut(BaseModel):
 # ---------- 接口 ----------
 
 
+def _client_ip(request: Request) -> str:
+    """取发码请求来源 IP：反代场景取 X-Forwarded-For 首跳，否则直连地址。"""
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+@router.post("/email/code", response_model=EmailCodeOut)
+async def request_email_code(body: EmailCodeIn, request: Request) -> EmailCodeOut:
+    """发送注册验证码。
+
+    防枚举：成功与"邮箱已注册"返回同一句文案；频控（IP 限频/60s 重发/
+    每日上限）由服务层抛 429。email 落库统一小写。
+    """
+    await email_code_service.send_register_code(
+        get_pool(), body.email.lower(), _client_ip(request)
+    )
+    return EmailCodeOut(message=email_code_service.MSG_CODE_SENT)
+
+
 @router.post("/register", response_model=TokenPairOut, status_code=status.HTTP_201_CREATED)
 async def register(body: RegisterIn, response: Response) -> TokenPairOut:
-    """注册即建默认租户（隐式租户模式），注册者是 owner，直接返回令牌对。"""
+    """验证码注册（成功即登录）：消费验证码 + 建租户 + 建用户同事务。
+
+    注册即建默认租户（隐式租户模式），注册者是 owner，直接返回令牌对；
+    access 进内存、refresh 走 HttpOnly Cookie（与登录同一条令牌路径）。
+    """
     pool = get_pool()
-    user = await user_repo.create_user_with_tenant(
+    user = await email_code_service.register(
         pool,
         email=body.email.lower(),
+        code=body.code,
         username=body.username,
-        password_hash=password_hasher.hash(body.password),
-        tenant_name=f"{body.username}的默认空间",
+        password=body.password,
     )
     tokens = await _issue_tokens(pool, user)
     _set_refresh_cookie(response, tokens.refresh_token)

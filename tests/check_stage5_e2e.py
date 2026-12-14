@@ -20,6 +20,38 @@ import httpx
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8010"
 
+
+def _fetch_code_from_server() -> str:
+    """从主库 debug 列回读验证码明文（dev 专用）。
+
+    前提：服务端 APP_ENV=dev 且 EMAIL_CODE_DEBUG_PLAINTEXT=1——验证码
+    落 email_verification.debug_plaintext。取最新一行的非空明文。
+    """
+    from pathlib import Path
+
+    import asyncpg
+    from dotenv import load_dotenv
+
+    root = Path(__file__).resolve().parent.parent
+    load_dotenv(root / ".env")
+    dsn = __import__("os").environ["DATABASE_URL"].replace(
+        "postgresql+asyncpg://", "postgresql://", 1
+    )
+
+    async def read():
+        conn = await asyncpg.connect(dsn=dsn)
+        try:
+            return await conn.fetchval(
+                "SELECT debug_plaintext FROM email_verification "
+                "WHERE debug_plaintext IS NOT NULL ORDER BY created_at DESC LIMIT 1"
+            )
+        finally:
+            await conn.close()
+
+    code = asyncio.run(read())
+    assert code, "取码失败：确认服务端已设 EMAIL_CODE_DEBUG_PLAINTEXT=1 且 APP_ENV=dev"
+    return code
+
 # 手写最小 PDF（pypdf 无创建文本页能力，手工构造一行文本的内容流）
 PDF_TEXT = "kb-saas e2e document about graph retrieval"
 content = b"BT /F1 18 Tf 72 720 Td (kb-saas e2e document about graph retrieval) Tj ET"
@@ -79,11 +111,16 @@ async def sse_query(client: httpx.AsyncClient, token: str, kb_id: str, query: st
 
 async def main() -> int:
     username = f"e2e_{uuid.uuid4().hex[:8]}"
+    email = f"{username}@example.org"
     async with httpx.AsyncClient(timeout=300) as client:
-        # 1. 注册（隐式租户）
+        # 1. 注册（隐式租户）。验证码：服务端 APP_ENV=dev 且设置
+        #    EMAIL_CODE_DEBUG_PLAINTEXT 时落 debug 列，脚本回读取码
+        r = await client.post(f"{BASE}/auth/email/code", json={"email": email})
+        assert r.status_code == 200, r.text
+        code = _fetch_code_from_server()
         r = await client.post(
             f"{BASE}/auth/register",
-        json={"email": f"{username}@example.org", "username": username, "password": "passw0rd123"},
+            json={"email": email, "code": code, "username": username, "password": "passw0rd123"},
         )
         assert r.status_code == 201, r.text
         token = r.json()["access_token"]

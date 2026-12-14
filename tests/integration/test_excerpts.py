@@ -12,6 +12,8 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
+from tests.conftest import TEST_CODE, request_email_code
+
 
 async def _seed_session(
     pool, tenant_id: str, user_id: str, kb_id: str, turns: list[tuple[str, str]]
@@ -133,9 +135,10 @@ async def test_excerpt_cross_user_404(client, app_runtime, owner):
     # 第二个用户搬进同一租户（隐式租户模型下注册各自建租户，需手动合并）
     peer_name = f"x_{uuid.uuid4().hex[:10]}"
     peer_email = f"{peer_name}@example.org"
+    await request_email_code(client, peer_email)
     r = await client.post("/auth/register",
-                          json={"email": peer_email, "username": peer_name,
-                                "password": "passw0rd123"})
+                          json={"email": peer_email, "code": TEST_CODE,
+                                "username": peer_name, "password": "passw0rd123"})
     assert r.status_code == 201, r.text
     peer_token = r.json()["access_token"]
     peer_id = (await pool.fetchrow('SELECT id FROM "user" WHERE email=$1', peer_email))["id"]

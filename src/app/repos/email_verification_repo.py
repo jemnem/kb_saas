@@ -107,8 +107,14 @@ async def bump_attempts(pool: asyncpg.Pool, row_id: str) -> int:
 
 
 async def consume_code(pool: asyncpg.Pool, row_id: str) -> None:
-    """一次性消费：标记 consumed_at。注册事务里与建用户同事务执行。"""
-    await pool.execute(
+    """一次性消费：标记 consumed_at。独立调用（外层无事务）时用。"""
+    async with pool.acquire() as conn:
+        await consume_code_conn(conn, row_id)
+
+
+async def consume_code_conn(conn: asyncpg.Connection, row_id: str) -> None:
+    """事务内消费：注册事务里与建用户同事务，冲突回滚时不烧码。"""
+    await conn.execute(
         f'UPDATE {_EMAIL_CODE_TABLE} SET consumed_at = now() WHERE id = $1',
         row_id,
     )

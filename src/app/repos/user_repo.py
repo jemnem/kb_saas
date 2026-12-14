@@ -72,21 +72,40 @@ async def create_user_with_tenant(
     """
     async with pool.acquire() as conn:
         async with conn.transaction():
-            tenant_id = await conn.fetchval(
-                "INSERT INTO tenant (name) VALUES ($1) RETURNING id",
-                tenant_name,
+            return await create_user_with_tenant_conn(
+                conn,
+                email=email, username=username,
+                password_hash=password_hash, tenant_name=tenant_name,
             )
-            try:
-                return await conn.fetchrow(
-                    f'''
-                    INSERT INTO "user" (tenant_id, email, username, role, password_hash)
-                    VALUES ($1, $2, $3, 'owner', $4)
-                    RETURNING {_USER_RETURN_COLS}
-                    ''',
-                    tenant_id, email, username, password_hash,
-                )
-            except UniqueViolationError as exc:
-                raise ConflictError("该邮箱已被注册", details={"email": email}) from exc
+
+
+async def create_user_with_tenant_conn(
+    conn: asyncpg.Connection,
+    *,
+    email: str,
+    username: str,
+    password_hash: str,
+    tenant_name: str,
+) -> asyncpg.Record:
+    """事务内变体：调用方持有外层事务（如"消费验证码 + 建用户"同事务）。
+
+    冲突抛 ConflictError 令外层事务回滚——验证码不会被白烧。
+    """
+    tenant_id = await conn.fetchval(
+        "INSERT INTO tenant (name) VALUES ($1) RETURNING id",
+        tenant_name,
+    )
+    try:
+        return await conn.fetchrow(
+            f'''
+            INSERT INTO "user" (tenant_id, email, username, role, password_hash)
+            VALUES ($1, $2, $3, 'owner', $4)
+            RETURNING {_USER_RETURN_COLS}
+            ''',
+            tenant_id, email, username, password_hash,
+        )
+    except UniqueViolationError as exc:
+        raise ConflictError("该邮箱已被注册", details={"email": email}) from exc
 
 
 # ---------- 刷新令牌 ----------

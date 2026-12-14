@@ -58,3 +58,15 @@ pytest 全量绿（数量只增不减）；手动 curl 走一遍发码（真实�
 - consume 与建用户必须同一事务——分开则唯一约束冲突后验证码被白白烧掉；
 - LoginIn.email 用 EmailStr 校验，别沿用 username 的 pattern；
 - 测试里 60s 重发间隔别真睡 60s——把 created_at 直改库或注入时钟偏移。
+
+---
+
+## 执行记录（2026-12-14）
+
+1. **发信同步阻塞问题**：`email_sender.send_email` 是 smtplib 同步实现（15s 超时），服务层用 `asyncio.to_thread` 包裹，避免卡死事件循环。
+2. **事务边界落地**：user_repo 新增 `create_user_with_tenant_conn(conn)`、验证码仓储新增 `consume_code_conn(conn)`——pool 级包装函数保留；注册事务「消费码 + 建租户 + 建用户」同一连接同一事务，唯一约束冲突回滚后码未烧（有测试断言 consumed_at 回到 NULL）。
+3. **新增 `debug_plaintext` 列**（migration 011 追加）：`EMAIL_CODE_DEBUG_PLAINTEXT=1` 且 `APP_ENV=dev` 双条件守卫才写明文，供 check_stage5_e2e / smoke 脚本回读取码；生产恒 NULL。主库已手动 ALTER 同步（011 已登记不可重跑）。
+4. **「重注册 409」语义修正**：验证码消费后，已注册邮箱因防枚举拿不到新码，正常重复注册命中 400「验证码错误或已失效」而非 409；409 只在并发注册竞态出现，由测试用「抢先建用户对手」模拟。原 test_flow 的重注册 409 用例改为重放已消费码 → 400。
+5. **测试基建**：conftest 加 autouse `_stub_email_code`（固定验证码 042117 + 静默发信 + 旁路 IP 限频）与 `request_email_code` 辅助函数；IP 限频行为在 test_email_register.py 专用用例里恢复真实现验证（全测试共用 testclient IP，不旁路会跨测试互耗额度）。
+6. **测试邮箱域名 `@example.org`**：email-validator 拒收保留域名（.local/.test/example.com），example.org 实测可过。
+7. 真实 QQ 邮箱发码走查按计划留 Stage 4 回归（本阶段 pytest 12 个新用例 + 全量 69 绿）。

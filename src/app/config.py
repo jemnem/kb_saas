@@ -90,6 +90,8 @@ class Settings:
     email_code_resend_seconds: int = field(default=60)
     email_code_daily_limit: int = field(default=5)
     rate_limit_email_code_per_minute: int = field(default=5)
+    # 验证码明文落 debug 列（dev smoke/e2e 取码用）：非 dev 环境强制无效
+    email_code_debug_plaintext: bool = field(default=False)
 
 
 def _get(key: str, default: str | None = None) -> str:
@@ -150,6 +152,7 @@ def load_settings() -> Settings:
         email_code_resend_seconds=int(_get("EMAIL_CODE_RESEND_SECONDS", "60")),
         email_code_daily_limit=int(_get("EMAIL_CODE_DAILY_LIMIT", "5")),
         rate_limit_email_code_per_minute=int(_get("RATE_LIMIT_EMAIL_CODE_PER_MINUTE", "5")),
+        email_code_debug_plaintext=_get("EMAIL_CODE_DEBUG_PLAINTEXT", "").lower() in ("1", "true", "yes"),
     )
 
 

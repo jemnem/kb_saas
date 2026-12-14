@@ -128,6 +128,34 @@ async def client(app_runtime):
         yield c
 
 
+# MVP4 起注册必须邮箱验证码：测试桩固定验证码 + 静默发信，集成测试不真发信。
+# 验证码走哈希比对，固定值不影响断言；真实发信链路走 Stage 4 人工 QQ 邮箱走查。
+TEST_CODE = "042117"
+
+
+async def request_email_code(client: httpx.AsyncClient, email: str) -> None:
+    """注册前先走真实发码接口（验证码值由 _stub_email_code 固定）。"""
+    r = await client.post("/auth/email/code", json={"email": email})
+    assert r.status_code == 200, r.text
+
+
+@pytest.fixture(autouse=True)
+def _stub_email_code(monkeypatch):
+    from app import email_sender
+    from app.services import email_code_service
+
+    monkeypatch.setattr(email_code_service, "generate_code", lambda: TEST_CODE)
+    monkeypatch.setattr(
+        email_sender, "send_email", lambda to, subject, body: None
+    )
+    # IP 限频一并旁路：全部测试共用 testclient 一个 IP，真实限频窗口会跨测试
+    # 互相消耗额度；限频本身的行为由 test_email_register.py 专用用例恢复真实现验证
+    async def _noop_ip_limit(pool, client_ip):
+        return None
+
+    monkeypatch.setattr(email_code_service, "_enforce_ip_limit", _noop_ip_limit)
+
+
 @pytest_asyncio.fixture
 async def owner(client, app_runtime):
     """注册一个用户（owner 角色），返回令牌、headers 与库内真实 id。
@@ -137,9 +165,10 @@ async def owner(client, app_runtime):
     _app, pool = app_runtime
     username = f"u_{uuid.uuid4().hex[:10]}"
     email = f"{username}@example.org"
+    await request_email_code(client, email)
     r = await client.post(
         "/auth/register",
-        json={"email": email, "username": username, "password": "passw0rd123"},
+        json={"email": email, "code": TEST_CODE, "username": username, "password": "passw0rd123"},
     )
     assert r.status_code == 201, r.text
     token = r.json()["access_token"]
