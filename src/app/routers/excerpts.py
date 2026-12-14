@@ -53,7 +53,7 @@ class ExcerptPatchIn(BaseModel):
     title: str = Field(min_length=1, max_length=120)
 
 
-def _serialize(row, *, with_content: bool = True) -> dict:
+def _serialize(row, *, with_content: bool = True, source_session_title: str | None = None) -> dict:
     refs = row["source_msg_refs"]
     if isinstance(refs, str):  # asyncpg 的 JSONB 默认返回 str
         refs = json.loads(refs)
@@ -62,6 +62,8 @@ def _serialize(row, *, with_content: bool = True) -> dict:
         "kb_id": str(row["kb_id"]),
         "title": row["title"],
         "source_session_id": row["source_session_id"],
+        # 来源会话标题（D5）：会话已删除/非本人 → null → 前端显示"来源会话已删除"
+        "source_session_title": source_session_title,
         "source_msg_refs": refs,
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -84,17 +86,26 @@ def _default_title(session_title: str) -> str:
 
 
 async def _readback_messages(
-    pool, tenant_id: str, kb_id: str, refs: list[ExcerptMessageRef]
+    pool, tenant_id: str, user_id: str, kb_id: str, refs: list[ExcerptMessageRef]
 ) -> list[dict]:
-    """按引用回读消息并按时间正序排列。任一引用落空即拒绝（防脏快照）。"""
+    """按引用回读消息并按时间正序排列。任一引用落空即拒绝（防脏快照）。
+
+    会话按本人归属校验（MVP3 会话实体化）：非本人/不存在的会话与消息
+    落空同样处理——统一"来源消息不存在或已变化"。
+    """
     by_session: dict[str, list[ExcerptMessageRef]] = {}
     for ref in refs:
         by_session.setdefault(ref.session_id, []).append(ref)
 
     resolved: list[dict] = []
     for session_id, session_refs in by_session.items():
-        rows = await conversation_repo.list_messages(
-            pool, tenant_id=tenant_id, kb_id=kb_id, session_id=session_id, limit=200
+        conv_id = await conversation_repo.ensure_session(
+            pool, tenant_id=tenant_id, user_id=user_id, kb_id=kb_id, session_id=session_id
+        )
+        rows = (
+            await conversation_repo.list_messages(pool, conversation_id=conv_id, limit=200)
+            if conv_id
+            else []
         )
         by_created = {r["created_at"]: r for r in rows}
         for ref in session_refs:
@@ -130,7 +141,7 @@ async def create_excerpt(
         )
 
     messages = await _readback_messages(
-        pool, scope.user.tenant_id, scope.kb_id, body.messages
+        pool, scope.user.tenant_id, scope.user.id, scope.kb_id, body.messages
     )
     content = _build_markdown(messages)
     if len(content.encode("utf-8")) > _MAX_CONTENT_BYTES:
@@ -179,13 +190,22 @@ async def list_excerpts(
     scope: TenantScope = Depends(tenant_workspace),
 ) -> dict:
     """本人摘录分页列表（按更新时间倒序，不含正文快照）。"""
+    pool = get_pool()
     rows, total = await excerpt_repo.list_page(
-        get_pool(),
+        pool,
         tenant_id=scope.user.tenant_id,
         user_id=scope.user.id,
         kb_id=scope.kb_id,
         limit=page_size,
         offset=(page - 1) * page_size,
+    )
+    # 来源会话标题批量解析（D5：会话已删除 → None → 前端显示"来源会话已删除"）
+    session_ids = [str(r["source_session_id"]) for r in rows if r["source_session_id"]]
+    session_titles = await conversation_repo.get_session_titles(
+        pool,
+        tenant_id=scope.user.tenant_id,
+        user_id=scope.user.id,
+        session_ids=session_ids,
     )
     return {
         "items": [
@@ -193,6 +213,9 @@ async def list_excerpts(
                 "id": str(r["id"]),
                 "title": r["title"],
                 "source_session_id": r["source_session_id"],
+                "source_session_title": session_titles.get(str(r["source_session_id"]))
+                if r["source_session_id"]
+                else None,
                 "content_chars": r["content_chars"],
                 "created_at": r["created_at"],
                 "updated_at": r["updated_at"],
@@ -219,7 +242,15 @@ async def get_excerpt(
     )
     if row is None:
         raise NotFoundError("摘录不存在")
-    return _serialize(row)
+    source_title = None
+    if row["source_session_id"]:
+        source_title = await conversation_repo.get_session_title(
+            get_pool(),
+            tenant_id=scope.user.tenant_id,
+            user_id=scope.user.id,
+            session_id=str(row["source_session_id"]),
+        )
+    return _serialize(row, source_session_title=source_title)
 
 
 @router.patch("/{kb_id}/excerpts/{excerpt_id}")

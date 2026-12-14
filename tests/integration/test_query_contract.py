@@ -51,7 +51,14 @@ async def test_build_context_history_turns(client, app_runtime, owner):
     from app.services import query_service
 
     kb_id = await _new_kb(client, owner["headers"], "历史轮数库")
-    session_id = "sess_" + uuid.uuid4().hex[:8]
+    # MVP3 会话实体化：先登记会话行，消息挂 conversation_id
+    conv_id = str(
+        await pool.fetchval(
+            "INSERT INTO conversation_session (tenant_id, user_id, kb_id) "
+            "VALUES ($1, $2::uuid, $3::uuid) RETURNING id",
+            uuid.UUID(owner["tenant_id"]), uuid.UUID(owner["user_id"]), uuid.UUID(kb_id),
+        )
+    )
     base = datetime.now(timezone.utc) - timedelta(hours=1)
     # 播种 6 轮（12 条）
     for i in range(6):
@@ -59,22 +66,21 @@ async def test_build_context_history_turns(client, app_runtime, owner):
         for role, ts in (("user", t), ("assistant", t + timedelta(seconds=2))):
             await pool.execute(
                 "INSERT INTO conversation_message "
-                "(tenant_id, kb_id, session_id, role, content, created_at) "
-                "VALUES ($1, $2, $3, $4, $5, $6)",
-                owner["tenant_id"], uuid.UUID(kb_id), session_id, role,
-                f"{role}-{i}", ts,
+                "(conversation_id, role, content, created_at) "
+                "VALUES ($1::uuid, $2, $3, $4)",
+                conv_id, role, f"{role}-{i}", ts,
             )
 
-    kw = dict(tenant_id=owner["tenant_id"], kb_id=kb_id)
+    kw = dict(tenant_id=owner["tenant_id"], user_id=owner["user_id"], kb_id=kb_id)
     # 缺省 = 5 轮 = 10 条（与 MVP1 固定注入一致）
-    ctx = await query_service.build_context(pool, session_id=session_id, **kw)
+    ctx = await query_service.build_context(pool, session_id=conv_id, **kw)
     assert len(ctx.history) == 10
     assert ctx.history[0]["content"] == "user-1"  # 截取最近 10 条：第 1 轮被挤掉
     # 0 轮 = 无记忆
-    ctx = await query_service.build_context(pool, session_id=session_id,
+    ctx = await query_service.build_context(pool, session_id=conv_id,
                                             history_turns=0, **kw)
     assert ctx.history == []
     # 3 轮 = 6 条
-    ctx = await query_service.build_context(pool, session_id=session_id,
+    ctx = await query_service.build_context(pool, session_id=conv_id,
                                             history_turns=3, **kw)
     assert len(ctx.history) == 6

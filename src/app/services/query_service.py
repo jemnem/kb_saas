@@ -13,13 +13,13 @@
 from __future__ import annotations
 
 import asyncio
-import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
 from lightrag import LightRAG
 from lightrag.base import QueryParam
 
+from app.errors import NotFoundError
 from app.logging import get_logger
 from app.rag_registry import RagRegistry
 from app.repos import conversation_repo
@@ -114,18 +114,24 @@ async def build_context(
     pool,
     *,
     tenant_id: str,
+    user_id: str,
     kb_id: str,
     session_id: str | None,
     history_turns: int = DEFAULT_HISTORY_TURNS,
 ) -> QueryContext:
-    """确定会话标识并取历史。session_id 缺省时生成新会话。
+    """确定会话并取历史（MVP3 会话实体化）。
 
-    history_turns 参数化注入轮数（0 = 无记忆单轮问答）；默认 5 轮与
-    MVP1 固定注入 10 条完全一致，缺省行为零漂移。
+    session_id 缺省 → 登记新会话行（第一次提问即建会话）；已给 id 时校验
+    归属本人，非本人/不存在返回 None → NotFoundError（404，不再悄悄接受
+    任意串）。history_turns 参数化注入轮数（0 = 无记忆单轮问答）。
     """
-    sid = (session_id or "").strip() or uuid.uuid4().hex
+    sid = await conversation_repo.ensure_session(
+        pool, tenant_id=tenant_id, user_id=user_id, kb_id=kb_id, session_id=session_id
+    )
+    if sid is None:
+        raise NotFoundError("会话不存在")
     rows = await conversation_repo.list_recent(
-        pool, tenant_id=tenant_id, kb_id=kb_id, session_id=sid, limit=history_turns * 2
+        pool, conversation_id=sid, limit=history_turns * 2
     )
     history = [{"role": r["role"], "content": r["content"]} for r in rows]
     return QueryContext(session_id=sid, history=history)
@@ -161,15 +167,13 @@ async def stream_answer(
 async def save_message(
     pool,
     *,
-    tenant_id: str,
-    kb_id: str,
-    session_id: str,
+    conversation_id: str,
     role: str,
     content: str,
 ) -> None:
     """单条消息落库。用户消息在开流前调（问过什么即成事实）；
-    assistant 回复在流结束时调（断开时由路由存已产出部分）。"""
+    assistant 回复在流结束时调（断开时由路由存已产出部分）。
+    服务层仅透传——签名与 conversation_repo.save_message 同步改（踩坑位）。"""
     await conversation_repo.save_message(
-        pool, tenant_id=tenant_id, kb_id=kb_id, session_id=session_id,
-        role=role, content=content,
+        pool, conversation_id=conversation_id, role=role, content=content
     )

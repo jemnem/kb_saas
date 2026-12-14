@@ -72,6 +72,7 @@
   padding: 6px;
 }
 .session-item {
+  position: relative;
   padding: 9px 12px;
   border-radius: 8px;
   font-size: 13px;
@@ -96,6 +97,52 @@
   text-align: center;
   padding: 18px 10px;
   line-height: 1.6;
+}
+/* MVP3：会话行内改名/删除（复用摘录收藏夹的重命名样式） */
+.session-item .sess-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.session-item .sess-acts {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.session-item:hover .sess-acts,
+.session-item.active .sess-acts {
+  opacity: 1;
+}
+.sess-act {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 3px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+}
+.sess-act:hover {
+  color: var(--brand-deep);
+  background: rgba(14, 107, 67, 0.1);
+}
+.sess-act.danger:hover {
+  color: #b42318;
+  background: rgba(180, 35, 24, 0.08);
+}
+.sess-rename {
+  width: 100%;
+  font-size: 13px;
+}
+.del-note {
+  color: var(--muted);
+  font-size: 12px;
 }
 .col-foot {
   padding: 10px;

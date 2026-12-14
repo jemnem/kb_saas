@@ -1,4 +1,4 @@
-"""查询路由：SSE 流式问答。
+"""查询路由：SSE 流式问答 + 会话管理（MVP3 功能一）。
 
 SSE 事件约定（data 均为单行 JSON）：
   meta  → {"session_id": "..."}          流的第一条事件，客户端凭它续会话
@@ -8,6 +8,9 @@ SSE 事件约定（data 均为单行 JSON）：
 
 时序与落库：开流先发 meta，然后存用户消息 → 流式转发 → finally 存 assistant
 （客户端断开也存已产出部分，保证下一轮历史连贯）。错误路径发 error 事件。
+
+会话（MVP3）：session_id 即 conversation_session.id，归属创建它的用户；
+提问带不存在/非本人的 session_id → 404；改名/删除接口按用户隔离。
 """
 
 from __future__ import annotations
@@ -19,13 +22,13 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.auth.deps import TenantScope, tenant_workspace
 from app.database import get_pool
 from app.deps import get_registry
 from app.config import settings
-from app.errors import BadRequestError
+from app.errors import BadRequestError, NotFoundError
 from app.logging import get_logger
 from app.rag_registry import RagRegistry
 from app.ratelimit import enforce_rate_limit
@@ -118,6 +121,14 @@ def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
+class SessionRenameIn(BaseModel):
+    """会话改名请求体（标题规则：去首尾空格后 1–50 字，空白不保存）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=50)
+
+
 @router.post("/{kb_id}/query")
 async def query_kb(
     body: QueryIn,
@@ -139,9 +150,11 @@ async def query_kb(
         get_pool(), tenant_id=scope.user.tenant_id, user_id=scope.user.id, kind="query"
     )
 
+    # 会话实体化（MVP3）：缺省登记新会话行；给的 id 非本人/不存在 → 404
     ctx = await query_service.build_context(
         get_pool(),
         tenant_id=scope.user.tenant_id,
+        user_id=scope.user.id,
         kb_id=scope.kb_id,
         session_id=body.session_id,
         history_turns=body.history_turns
@@ -160,8 +173,7 @@ async def query_kb(
     async def event_stream() -> AsyncIterator[str]:
         yield _sse("meta", {"session_id": ctx.session_id})
         await query_service.save_message(
-            get_pool(), tenant_id=scope.user.tenant_id, kb_id=scope.kb_id,
-            session_id=ctx.session_id, role="user", content=body.query,
+            get_pool(), conversation_id=ctx.session_id, role="user", content=body.query,
         )
         answer_parts: list[str] = []
         try:
@@ -181,8 +193,7 @@ async def query_kb(
                 },
             )
             await query_service.save_message(
-                get_pool(), tenant_id=scope.user.tenant_id, kb_id=scope.kb_id,
-                session_id=ctx.session_id, role="assistant",
+                get_pool(), conversation_id=ctx.session_id, role="assistant",
                 content="".join(answer_parts),
             )
             yield _sse("done", {"session_id": ctx.session_id})
@@ -192,8 +203,7 @@ async def query_kb(
             # GeneratorExit 后禁止再 yield，保存完必须原样上抛。
             if answer_parts:
                 await query_service.save_message(
-                    get_pool(), tenant_id=scope.user.tenant_id, kb_id=scope.kb_id,
-                    session_id=ctx.session_id, role="assistant",
+                    get_pool(), conversation_id=ctx.session_id, role="assistant",
                     content="".join(answer_parts),
                 )
                 logger.info(
@@ -206,8 +216,7 @@ async def query_kb(
             if answer_parts:
                 # 已产出部分也算回复历史，多轮连贯性优先
                 await query_service.save_message(
-                    get_pool(), tenant_id=scope.user.tenant_id, kb_id=scope.kb_id,
-                    session_id=ctx.session_id, role="assistant",
+                    get_pool(), conversation_id=ctx.session_id, role="assistant",
                     content="".join(answer_parts),
                 )
             yield _sse("error", {"message": "查询处理失败，请稍后重试"})
@@ -226,19 +235,67 @@ async def query_kb(
 async def list_sessions(
     scope: TenantScope = Depends(tenant_workspace),
 ) -> list[dict]:
-    """该知识库的会话列表（最近活跃在前，首条用户消息作标题）。"""
+    """本人的会话列表（最近活跃在前；标题/自定义标记来自会话表）。"""
     rows = await conversation_repo.list_sessions(
-        get_pool(), tenant_id=scope.user.tenant_id, kb_id=scope.kb_id
+        get_pool(),
+        tenant_id=scope.user.tenant_id,
+        user_id=scope.user.id,
+        kb_id=scope.kb_id,
     )
     return [
         {
             "session_id": r["session_id"],
             "title": r["title"],
+            "custom_title": r["custom_title"],
             "msg_count": r["msg_count"],
             "last_active_at": r["last_active_at"],
         }
         for r in rows
     ]
+
+
+@router.patch("/{kb_id}/sessions/{session_id}")
+async def rename_session(
+    session_id: str,
+    body: SessionRenameIn,
+    scope: TenantScope = Depends(tenant_workspace),
+) -> dict:
+    """会话改名（title_custom 置真，此后不被自动标题覆盖）。"""
+    title = body.title.strip()
+    if not title:
+        raise BadRequestError("标题不能为空白")
+    row = await conversation_repo.rename_session(
+        get_pool(),
+        tenant_id=scope.user.tenant_id,
+        user_id=scope.user.id,
+        kb_id=scope.kb_id,
+        session_id=session_id,
+        title=title,
+    )
+    if row is None:
+        raise NotFoundError("会话不存在")
+    return {
+        "session_id": str(row["id"]),
+        "title": row["title"],
+        "custom_title": row["title_custom"],
+    }
+
+
+@router.delete("/{kb_id}/sessions/{session_id}", status_code=204)
+async def delete_session(
+    session_id: str,
+    scope: TenantScope = Depends(tenant_workspace),
+) -> None:
+    """删除会话（消息外键级联清除）。摘录不受影响（D5）。"""
+    deleted = await conversation_repo.delete_session(
+        get_pool(),
+        tenant_id=scope.user.tenant_id,
+        user_id=scope.user.id,
+        kb_id=scope.kb_id,
+        session_id=session_id,
+    )
+    if not deleted:
+        raise NotFoundError("会话不存在")
 
 
 @router.get("/{kb_id}/sessions/{session_id}/messages")
@@ -247,12 +304,20 @@ async def get_session_messages(
     session_id: str,
     scope: TenantScope = Depends(tenant_workspace),
 ) -> list[dict]:
-    """恢复历史会话用的全量消息（时间正序）。"""
+    """恢复历史会话用的全量消息（时间正序）。会话归属本人才可见。"""
     if len(session_id) > 64:
         raise BadRequestError("会话标识不合法")
-    rows = await conversation_repo.list_messages(
-        get_pool(), tenant_id=scope.user.tenant_id, kb_id=scope.kb_id, session_id=session_id
+    # 归属校验：非本人/不存在的会话一律 404（不暴露存在性）
+    conv_id = await conversation_repo.ensure_session(
+        get_pool(),
+        tenant_id=scope.user.tenant_id,
+        user_id=scope.user.id,
+        kb_id=scope.kb_id,
+        session_id=session_id,
     )
+    if conv_id is None:
+        raise NotFoundError("会话不存在")
+    rows = await conversation_repo.list_messages(get_pool(), conversation_id=conv_id)
     return [
         {"role": r["role"], "content": r["content"], "created_at": r["created_at"]}
         for r in rows

@@ -13,6 +13,7 @@ import { request, requestRaw } from './client'
 export interface ChatSessionItem {
   session_id: string
   title: string
+  custom_title: boolean
   msg_count: number
   last_active_at: string
 }
@@ -29,6 +30,17 @@ export const sessionsApi = {
 
   messages: (kbId: string, sessionId: string) =>
     request<ChatHistoryMessage[]>(`/kb/${kbId}/sessions/${sessionId}/messages`),
+
+  /** 会话改名（MVP3）：去首尾空格后 1–50 字，空白后端 400 */
+  rename: (kbId: string, sessionId: string, title: string) =>
+    request<{ session_id: string; title: string; custom_title: boolean }>(
+      `/kb/${kbId}/sessions/${sessionId}`,
+      { method: 'PATCH', body: { title } },
+    ),
+
+  /** 删除会话（MVP3）：消息连带清除，摘录不受影响（D5） */
+  remove: (kbId: string, sessionId: string) =>
+    request<void>(`/kb/${kbId}/sessions/${sessionId}`, { method: 'DELETE' }),
 }
 
 export interface ChatHandlers {

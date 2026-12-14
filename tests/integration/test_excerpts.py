@@ -14,9 +14,18 @@ import httpx
 
 
 async def _seed_session(
-    pool, tenant_id: str, kb_id: str, session_id: str, turns: list[tuple[str, str]]
-) -> None:
-    """播种一问一答轮次（每条显式 created_at，保证时间定位唯一）。"""
+    pool, tenant_id: str, user_id: str, kb_id: str, turns: list[tuple[str, str]]
+) -> str:
+    """播种一问一答轮次（每条显式 created_at，保证时间定位唯一）。
+
+    MVP3 会话实体化：先登记会话行，返回 conversation_session.id。"""
+    conv_id = str(
+        await pool.fetchval(
+            "INSERT INTO conversation_session (tenant_id, user_id, kb_id) "
+            "VALUES ($1::uuid, $2::uuid, $3::uuid) RETURNING id",
+            uuid.UUID(tenant_id), uuid.UUID(user_id), uuid.UUID(kb_id),
+        )
+    )
     base = datetime.now(timezone.utc) - timedelta(hours=1)
     for i, (q, a) in enumerate(turns):
         t_user = base + timedelta(seconds=i * 10)
@@ -24,10 +33,11 @@ async def _seed_session(
         for role, content, ts in (("user", q, t_user), ("assistant", a, t_ai)):
             await pool.execute(
                 "INSERT INTO conversation_message "
-                "(tenant_id, kb_id, session_id, role, content, created_at) "
-                "VALUES ($1, $2, $3, $4, $5, $6)",
-                tenant_id, kb_id, session_id, role, content, ts,
+                "(conversation_id, role, content, created_at) "
+                "VALUES ($1::uuid, $2, $3, $4)",
+                conv_id, role, content, ts,
             )
+    return conv_id
 
 
 async def _turn_refs(
@@ -57,9 +67,8 @@ async def test_excerpt_crud_flow(client, app_runtime, owner):
     _app, pool = app_runtime
     H = owner["headers"]
     kb_id = await _new_kb(client, H, "摘录测试库")
-    session_id = "sess_" + uuid.uuid4().hex[:8]
-    await _seed_session(
-        pool, owner["tenant_id"], kb_id, session_id,
+    session_id = await _seed_session(
+        pool, owner["tenant_id"], owner["user_id"], kb_id,
         [("问题一：什么是摘录？", "摘录是独立存储的 Markdown 快照。"),
          ("问题二", "回答二"),
          ("问题三", "回答三")],
@@ -113,8 +122,9 @@ async def test_excerpt_cross_user_404(client, app_runtime, owner):
     _app, pool = app_runtime
     H = owner["headers"]
     kb_id = await _new_kb(client, H, "摘录隔离库")
-    session_id = "sess_" + uuid.uuid4().hex[:8]
-    await _seed_session(pool, owner["tenant_id"], kb_id, session_id, [("问", "答")])
+    session_id = await _seed_session(
+        pool, owner["tenant_id"], owner["user_id"], kb_id, [("问", "答")]
+    )
     r = await client.post(f"/kb/{kb_id}/excerpts", headers=H, json={
         "messages": await _turn_refs(client, H, kb_id, session_id, [0]),
     })
@@ -146,9 +156,10 @@ async def test_excerpt_boundaries(client, app_runtime, owner):
     _app, pool = app_runtime
     H = owner["headers"]
     kb_id = await _new_kb(client, H, "摘录边界库")
-    session_id = "sess_" + uuid.uuid4().hex[:8]
-    await _seed_session(pool, owner["tenant_id"], kb_id, session_id,
-                        [("问", "答" * 60000)])  # 助手回答 ~120KB
+    session_id = await _seed_session(
+        pool, owner["tenant_id"], owner["user_id"], kb_id,
+        [("问", "答" * 60000)],
+    )  # 助手回答 ~120KB
     base = f"/kb/{kb_id}/excerpts"
 
     # 0 轮选中 → 422（至少勾选 1 轮）
@@ -173,8 +184,7 @@ async def test_excerpt_boundaries(client, app_runtime, owner):
         "SELECT $1, $2, $3, '占位' || g, 'x' FROM generate_series(1, 100) g",
         owner["tenant_id"], owner["user_id"], uuid.UUID(kb_id),
     )
-    sid2 = "sess_" + uuid.uuid4().hex[:8]
-    await _seed_session(pool, owner["tenant_id"], kb_id, sid2, [("问2", "答2")])
+    sid2 = await _seed_session(pool, owner["tenant_id"], owner["user_id"], kb_id, [("问2", "答2")])
     r = await client.post(base, headers=H, json={
         "messages": await _turn_refs(client, H, kb_id, sid2, [0]),
     })

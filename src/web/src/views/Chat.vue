@@ -27,6 +27,7 @@ import { friendlyMessage } from '../utils/errors'
 import { toast } from '../utils/toast'
 import CollectDialog, { type CollectTurn } from '../components/CollectDialog.vue'
 import ConfigDrawer from '../components/ConfigDrawer.vue'
+import AppDialog from '../components/AppDialog.vue'
 
 interface ChatMsg {
   role: 'user' | 'assistant'
@@ -38,8 +39,9 @@ interface ChatMsg {
 
 interface ChatSession {
   key: number // 本地会话标识
-  id: string | null // 后端 session_id，meta 事件回填
+  id: string | null // 后端 session_id（conversation_session.id），meta 事件回填
   title: string
+  custom_title: boolean // 用户手动改过名（MVP3：此后不被自动标题覆盖）
   messages: ChatMsg[]
   errored: string | null // 流中错误文案（居中错误卡展示）
   loaded: boolean // 历史消息是否已从后端拉取
@@ -126,6 +128,7 @@ async function loadSessions() {
       key: ++seq,
       id: it.session_id,
       title: truncateTitle(it.title),
+      custom_title: it.custom_title,
       messages: [],
       errored: null,
       loaded: false,
@@ -142,12 +145,90 @@ function newSession() {
     key: ++seq,
     id: null,
     title: '新会话',
+    custom_title: false,
     messages: [],
     errored: null,
     loaded: true,
   }
   sessions.value.push(s)
   activeKey.value = s.key
+}
+
+// ---------- 会话改名 / 删除（MVP3 功能一） ----------
+const renamingKey = ref<number | null>(null)
+const renameText = ref('')
+const delOpen = ref(false)
+const delTarget = ref<ChatSession | null>(null)
+
+function startRename(s: ChatSession) {
+  renamingKey.value = s.key
+  renameText.value = s.title
+  requestAnimationFrame(() => {
+    const el = document.querySelector<HTMLInputElement>('.sess-rename')
+    el?.focus()
+    el?.select()
+  })
+}
+
+function cancelRename() {
+  renamingKey.value = null
+}
+
+async function commitRename() {
+  const s = sessions.value.find((x) => x.key === renamingKey.value)
+  renamingKey.value = null
+  if (!s) return
+  const title = renameText.value.trim()
+  if (!title || title === s.title) return
+  // 新会话（尚无服务端记录）仅本地改名，不调接口
+  if (!s.id) {
+    s.title = truncateTitle(title)
+    s.custom_title = true
+    return
+  }
+  try {
+    const updated = await sessionsApi.rename(kbId, s.id, title)
+    s.title = truncateTitle(updated.title)
+    s.custom_title = updated.custom_title
+    toast('已重命名')
+  } catch (err) {
+    toast(friendlyMessage(err), 'err')
+  }
+}
+
+function onRenameKeydown(e: KeyboardEvent) {
+  if (e.key === 'Enter') {
+    e.preventDefault()
+    ;(e.target as HTMLInputElement).blur() // 走 commitRename
+  } else if (e.key === 'Escape') {
+    cancelRename()
+  }
+}
+
+function askDelete(s: ChatSession) {
+  delTarget.value = s
+  delOpen.value = true
+}
+
+async function doDeleteSession() {
+  const s = delTarget.value
+  delOpen.value = false
+  if (!s) return
+  // 新会话（尚无服务端记录）仅本地移除
+  if (!s.id) {
+    sessions.value = sessions.value.filter((x) => x !== s)
+    if (activeKey.value === s.key) activeKey.value = null
+    return
+  }
+  if (streaming.value && activeKey.value === s.key) abortCtrl.value?.abort() // 先中止再删
+  try {
+    await sessionsApi.remove(kbId, s.id)
+    sessions.value = sessions.value.filter((x) => x !== s)
+    if (activeKey.value === s.key) activeKey.value = null // 删除的是当前会话 → 清空对话区
+    toast('会话已删除')
+  } catch (err) {
+    toast(friendlyMessage(err), 'err')
+  }
 }
 
 async function switchSession(s: ChatSession) {
@@ -285,7 +366,8 @@ function send() {
     newSession()
     sess = activeSession.value!
   }
-  if (sess.title === '新会话') sess.title = truncateTitle(q)
+  // 自动标题仅在用户没有手动改过名时生效（MVP3：custom_title 保护）
+  if (sess.title === '新会话' && !sess.custom_title) sess.title = truncateTitle(q)
   input.value = ''
 
   // 刚活跃的会话提到列表最前（最近使用语义）
@@ -460,7 +542,29 @@ onBeforeUnmount(() => abortCtrl.value?.abort())
             @click="switchSession(s)"
             @keydown.enter.prevent="switchSession(s)"
           >
-            {{ s.title }}
+            <template v-if="s.key === renamingKey">
+              <input
+                v-model="renameText"
+                class="sess-rename"
+                maxlength="50"
+                aria-label="会话重命名"
+                @keydown="onRenameKeydown"
+                @blur="commitRename"
+                @click.stop
+              />
+            </template>
+            <template v-else>
+              <span class="sess-title">{{ s.title }}</span>
+              <!-- 行内操作（MVP3）：仅对已有服务端记录的会话显示 -->
+              <span v-if="s.id" class="sess-acts">
+                <button class="sess-act" title="重命名会话" aria-label="重命名会话" @click.stop="startRename(s)">
+                  <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" /></svg>
+                </button>
+                <button class="sess-act danger" title="删除会话" aria-label="删除会话" @click.stop="askDelete(s)">
+                  <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12" /></svg>
+                </button>
+              </span>
+            </template>
           </div>
           <div v-if="sessions.length === 0" class="session-empty">还没有会话记录</div>
         </div>
@@ -581,6 +685,18 @@ onBeforeUnmount(() => abortCtrl.value?.abort())
 
     <!-- MVP2：回答设置抽屉（方案 B）+ 组合摘要即时生效 -->
     <ConfigDrawer v-model:open="cfgDrawerOpen" v-model:cfg="queryCfg" />
+
+    <!-- MVP3：删除会话确认 -->
+    <AppDialog :open="delOpen" title="删除会话" @close="delOpen = false">
+      <p>
+        确定删除会话「<b>{{ delTarget?.title }}</b>」吗？<br />
+        <span class="del-note">全部对话记录将一并清除，不可恢复。已保存的摘录不受影响。</span>
+      </p>
+      <template #foot>
+        <button class="btn btn-plain" @click="delOpen = false">取消</button>
+        <button class="btn btn-danger" @click="doDeleteSession">确认删除</button>
+      </template>
+    </AppDialog>
   </div>
 </template>
 
