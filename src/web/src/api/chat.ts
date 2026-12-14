@@ -2,12 +2,45 @@
  * 问答接口：SSE 命名事件流解析。
  *
  * 后端契约（src/app/routers/query.py）——data 均为单行 JSON：
- *   meta  → {"session_id": "..."}   流首事件，客户端凭它续会话
- *   token → {"content": "..."}      增量文本
- *   done  → {"session_id": "..."}   正常结束
- *   error → {"message": "..."}      流中失败（HTTP 头已发出，只能用事件告知）
+ *   meta      → {"session_id": "..."}   流首事件，客户端凭它续会话
+ *   citations → {chunks/entities/relationships} 溯源材料快照（MVP3 功能三；
+ *               bypass 直答 / query 缓存命中时没有此事件）
+ *   token     → {"content": "..."}      增量文本
+ *   done      → {"session_id": "..."}   正常结束
+ *   error     → {"message": "..."}      流中失败（HTTP 头已发出，只能用事件告知）
  */
 import { request, requestRaw } from './client'
+
+/** citations.chunks：检索命中的原文片段（chunk_id 同时是实体/关系的 source_id 关联键） */
+export interface CitationChunk {
+  chunk_id: string
+  file_path: string
+  snippet: string
+}
+
+/** citations.entities：检索命中的实体（source_id 指向所在 chunk） */
+export interface CitationEntity {
+  entity_name: string
+  entity_type: string
+  description: string
+  source_id: string
+}
+
+/** citations.relationships：检索命中的关系（src/tgt 为实体名，source_id 指向所在 chunk） */
+export interface CitationRelationship {
+  src: string
+  tgt: string
+  keywords: string
+  description: string
+  source_id: string
+}
+
+/** 溯源材料快照（citations 事件 / 历史消息 citations 字段），结构与 query_service.normalize_citations 对齐 */
+export interface Citations {
+  chunks: CitationChunk[]
+  entities: CitationEntity[]
+  relationships: CitationRelationship[]
+}
 
 /** 会话列表项（GET /kb/{kbId}/sessions） */
 export interface ChatSessionItem {
@@ -23,6 +56,8 @@ export interface ChatHistoryMessage {
   role: 'user' | 'assistant'
   content: string
   created_at: string
+  /** 溯源材料快照：user 消息恒 null；无材料的 AI 回复（直答/缓存命中）也是 null */
+  citations: Citations | null
 }
 
 export const sessionsApi = {
@@ -45,6 +80,7 @@ export const sessionsApi = {
 
 export interface ChatHandlers {
   onMeta?: (sessionId: string) => void
+  onCitations?: (c: Citations) => void
   onToken?: (content: string) => void
   onDone?: (sessionId: string) => void
   onError?: (message: string) => void
@@ -89,6 +125,9 @@ export const chatApi = {
       }
       if (event === 'meta' && typeof payload.session_id === 'string') {
         handlers.onMeta?.(payload.session_id)
+      } else if (event === 'citations' && payload && typeof payload === 'object') {
+        // 溯源材料快照（时序：meta → citations → token×N → done）；结构由后端契约保证
+        handlers.onCitations?.(payload as unknown as Citations)
       } else if (event === 'token' && typeof payload.content === 'string') {
         handlers.onToken?.(payload.content)
       } else if (event === 'done' && typeof payload.session_id === 'string') {

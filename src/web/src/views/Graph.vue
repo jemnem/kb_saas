@@ -146,7 +146,8 @@ const backDismissed = ref(false)
 const showBack = computed(() => fromChat && focusLabel.value !== '' && !backDismissed.value)
 
 function backToChat() {
-  router.push({ name: 'chat', params: { kbId } })
+  // 携带 restore 标记：Chat 页凭它读取 sessionStorage 面板快照，重开来源面板并定位条目
+  router.push({ name: 'chat', params: { kbId }, query: { restore: '1' } })
 }
 
 // ---------- 响应式 UI 状态 ----------

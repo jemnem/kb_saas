@@ -8,11 +8,14 @@
  * - 片段收藏（MVP2）：弹窗式收藏（默认全选）→ 摘录文档（个人资产）；内容由服务端
  *   按消息引用回读生成，前端只提交 {session_id, msg_created_at, seq}
  * - 回答配置（MVP2）：chat-head 常驻「⚙ 回答设置」抽屉 + 组合摘要 chip，仅作用单次请求
+ * - 回答溯源（MVP3 v4 收纳式）：AI 气泡正文轻锚点（渲染后 DOM 确定性匹配）+ 末尾单枚
+ *   「依据来源」chip → 右侧 SrcPanel（文档/实体/关系）；「在图谱中查看」跳图谱，
+ *   图谱「返回问答」胶囊带 restore query 回来还原面板（sessionStorage 快照）
  * - 交互细节：IME 组合回车不误发、流式期间可预输入、等待提示、复制、错误重试
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { chatApi, sessionsApi, type ChatHistoryMessage } from '../api/chat'
+import { chatApi, sessionsApi, type ChatHistoryMessage, type Citations } from '../api/chat'
 import { kbApi } from '../api/kb'
 import { excerptApi, type ExcerptMessageRef } from '../api/excerpt'
 import {
@@ -22,12 +25,24 @@ import {
   type QueryConfig,
 } from '../api/queryConfig'
 import { renderMd } from '../utils/markdown'
+import {
+  applyAnchors,
+  activateAnchor,
+  bindAnchorInteractions,
+  findAnchor,
+  relKey,
+  srcCounts,
+  typeLabel,
+  type AnchorInfo,
+  type SrcTab,
+} from '../utils/citations'
 import { useUiStore } from '../stores/ui'
 import { friendlyMessage } from '../utils/errors'
 import { toast } from '../utils/toast'
 import CollectDialog, { type CollectTurn } from '../components/CollectDialog.vue'
 import ConfigDrawer from '../components/ConfigDrawer.vue'
 import AppDialog from '../components/AppDialog.vue'
+import SrcPanel from '../components/SrcPanel.vue'
 
 interface ChatMsg {
   role: 'user' | 'assistant'
@@ -35,6 +50,7 @@ interface ChatMsg {
   streaming?: boolean // 流式进行中（渲染光标）
   waiting?: boolean   // 已发出、还没收到首个 token（typing dots）
   pending?: string    // 平滑渲染缓冲：已收到、还没上屏的字符
+  citations?: Citations | null // 溯源材料快照（MVP3 v4）：直答/缓存命中无此数据
 }
 
 interface ChatSession {
@@ -238,13 +254,16 @@ async function switchSession(s: ChatSession) {
   if (!s.loaded && s.id) {
     try {
       const msgs = await sessionsApi.messages(kbId, s.id)
-      s.messages = msgs.map((m) => ({ role: m.role, content: m.content }))
+      s.messages = msgs.map((m) => ({ role: m.role, content: m.content, citations: m.citations }))
     } catch {
       s.errored = '会话历史加载失败，请稍后重试'
     }
     s.loaded = true
     scrollBottom(true)
   }
+  // 消息区 DOM 随会话切换整体重建，正文锚点需要重新挂（applyAnchors 幂等）
+  await nextTick()
+  mountAllAnchors()
 }
 
 // ---------- 消息区自动滚动：贴底跟随最新内容，上滚暂停 ----------
@@ -320,6 +339,9 @@ async function dispatch(sess: ChatSession, q: string, opts: { resend?: boolean }
       sess.id,
       {
         onMeta: (id) => (sess.id = id),
+        onCitations: (c) => {
+          live.citations = c // 时序：meta → citations → token×N → done
+        },
         onToken: (t) => {
           live.pending = (live.pending ?? '') + t // 只入队，由平滑器上屏
         },
@@ -355,6 +377,12 @@ async function dispatch(sess: ChatSession, q: string, opts: { resend?: boolean }
   streaming.value = false
   abortCtrl.value = null
   scrollBottom()
+  // 流式结束（content 不再变化、v-html 停止重渲染）后再挂正文锚点，
+  // 避免流式期间每帧重渲染把锚点吞掉；有材料才挂（直答/缓存命中无锚点）
+  if (live.citations) {
+    await nextTick()
+    mountAnchors(sess.messages.indexOf(live))
+  }
 }
 
 function send() {
@@ -403,6 +431,142 @@ async function copyMsg(m: ChatMsg) {
     toast('复制失败，请手动选择文本复制', 'warn')
   }
 }
+
+// ---------- 回答溯源（MVP3 功能三 / v4 收纳式：轻锚点 + 单一来源 chip + 右侧面板） ----------
+const SRC_PANEL_STORE = 'mvp3.srcPanel'
+
+/** 面板↔图谱往返还原快照（sessionStorage）：sid 会话、mid 消息索引、tab/key 面板条目 */
+interface StoredPanel {
+  sid: string | null
+  mid: number
+  tab: SrcTab
+  key: string
+}
+
+const srcPanelOpen = ref(false)
+const srcCits = ref<Citations | null>(null)
+const srcPanelEl = ref<InstanceType<typeof SrcPanel> | null>(null)
+let srcPanelCtx: StoredPanel | null = null
+let restoringPanel = false // 还原流程中不触发「切会话关面板」
+let unbindAnchors: (() => void) | null = null
+
+/** 来源 chip 计数：n 文档 · n 实体 · n 关系 */
+function srcN(m: ChatMsg) {
+  return m.citations ? srcCounts(m.citations) : { doc: 0, ent: 0, rel: 0 }
+}
+
+/** 给指定下标的 AI 气泡挂正文锚点（只在渲染后的 DOM 上做确定性匹配；重复挂幂等） */
+function mountAnchors(mi: number) {
+  const root = msgsBox.value?.querySelector<HTMLElement>(`.msg[data-mi="${mi}"] .md-body`)
+  const m = activeSession.value?.messages[mi]
+  if (root && m?.citations) applyAnchors(root, m.citations)
+}
+
+/** 会话历史就绪后对全部带材料的 AI 消息挂锚点（消息区 DOM 随会话切换重建） */
+function mountAllAnchors() {
+  const s = activeSession.value
+  if (!s) return
+  s.messages.forEach((m, i) => {
+    if (m.role === 'assistant' && m.citations) mountAnchors(i)
+  })
+}
+
+/** 打开来源面板；focus 给定时定位面板条目（锚点的 .on 激活由调用方负责） */
+function openSrcPanelFor(mi: number, focus: { tab: SrcTab; key: string } | null = null) {
+  const s = activeSession.value
+  const m = s?.messages[mi]
+  if (!s || !m?.citations) return
+  srcCits.value = m.citations
+  srcPanelCtx = { sid: s.id, mid: mi, tab: focus?.tab ?? 'ent', key: focus?.key ?? '' }
+  srcPanelOpen.value = true
+  void srcPanelEl.value?.reveal(focus?.tab ?? 'ent', focus?.key ?? '')
+}
+
+function closeSrcPanel() {
+  srcPanelOpen.value = false
+  srcCits.value = null
+  srcPanelCtx = null
+  activateAnchor(null)
+}
+
+/** 委托回调：从锚点元素反查所属消息与面板条目信息（轻提示 + 导航共用） */
+function anchorInfo(a: HTMLElement): AnchorInfo | null {
+  const mi = Number(a.closest('.msg')?.getAttribute('data-mi') ?? NaN)
+  const m = activeSession.value?.messages[mi]
+  if (!m || m.role !== 'assistant' || !m.citations) return null
+  const tab: 'ent' | 'rel' = a.dataset.tab === 'rel' ? 'rel' : 'ent'
+  const key = a.dataset.key ?? ''
+  if (tab === 'ent') {
+    const ent = m.citations.entities.find((x) => x.entity_name === key)
+    if (!ent) return null
+    return { tab, key, title: ent.entity_name, sub: `${typeLabel(ent.entity_type)} · 点击查看依据` }
+  }
+  const rel = m.citations.relationships.find((x) => relKey(x) === key)
+  if (!rel) return null
+  return { tab, key, title: `${rel.src} → ${rel.tgt}`, sub: `关系 · ${rel.keywords || '未知'}` }
+}
+
+function onAnchorClick(a: HTMLElement, info: AnchorInfo) {
+  const mi = Number(a.closest('.msg')?.getAttribute('data-mi') ?? NaN)
+  if (Number.isNaN(mi)) return
+  activateAnchor(a) // 点中的锚点转「当前查看中」实线下划线（activateAnchor 会先清旧 .on）
+  openSrcPanelFor(mi, { tab: info.tab, key: info.key })
+}
+
+/** 来源 chip 点击：无焦点打开面板（清掉可能残留的「当前查看中」锚点） */
+function openSrcPanelByChip(mi: number) {
+  activateAnchor(null)
+  openSrcPanelFor(mi)
+}
+
+/** 面板「在图谱中查看」：先存面板状态快照（往返还原用），再带 focus 跳图谱 */
+function onPanelJump(p: { tab: 'ent' | 'rel'; name: string; key: string }) {
+  if (!srcPanelCtx) return
+  sessionStorage.setItem(
+    SRC_PANEL_STORE,
+    JSON.stringify({ ...srcPanelCtx, tab: p.tab, key: p.key } satisfies StoredPanel),
+  )
+  router.push({ name: 'graph', params: { kbId }, query: { focus: p.name, from: 'chat' } })
+}
+
+/**
+ * 从图谱「返回问答」胶囊还原面板：读 sessionStorage 快照 → 切回原会话（连带
+ * 加载历史与挂锚点）→ 重开面板并定位条目、锚点恢复高亮；随后清掉 query 与快照。
+ */
+async function tryRestorePanel() {
+  if (route.query.restore !== '1') return
+  router.replace({ name: 'chat', params: { kbId } }) // 先清 restore 参数（刷新/分享不再误触发）
+  const raw = sessionStorage.getItem(SRC_PANEL_STORE)
+  sessionStorage.removeItem(SRC_PANEL_STORE) // 快照一次性消费
+  if (!raw) return
+  let saved: StoredPanel
+  try {
+    saved = JSON.parse(raw) as StoredPanel
+  } catch {
+    return
+  }
+  const s = sessions.value.find((x) => x.id === saved.sid)
+  if (!s) return // 原会话已删除等场景：静默放弃
+  restoringPanel = true
+  try {
+    await switchSession(s)
+    const m = s.messages[saved.mid]
+    if (!m || m.role !== 'assistant' || !m.citations) return
+    srcCits.value = m.citations
+    srcPanelCtx = { sid: saved.sid, mid: saved.mid, tab: saved.tab, key: saved.key }
+    srcPanelOpen.value = true
+    await nextTick() // 等面板与锚点 DOM 就绪
+    activateAnchor(findAnchor(msgsBox.value ?? document.documentElement, saved.key))
+    void srcPanelEl.value?.reveal(saved.tab, saved.key)
+  } finally {
+    restoringPanel = false
+  }
+}
+
+// 切换会话即离开当前浏览上下文：关闭面板（还原流程除外）
+watch(activeKey, () => {
+  if (!restoringPanel && srcPanelOpen.value) closeSrcPanel()
+})
 
 // ---------- 片段收藏（MVP2）：弹窗式收藏，内容由服务端按引用回读 ----------
 const collectOpen = ref(false)
@@ -500,11 +664,16 @@ function jumpBottom() {
 onMounted(async () => {
   await ensureKb()
   await loadSessions()
+  if (msgsBox.value) unbindAnchors = bindAnchorInteractions(msgsBox.value, anchorInfo, onAnchorClick)
+  await tryRestorePanel() // 图谱「返回问答」胶囊的溯源还原（无 restore query 时直接跳过）
   scrollBottom(true)
   await nextTick()
   inputEl.value?.focus() // 进页自动聚焦输入框
 })
-onBeforeUnmount(() => abortCtrl.value?.abort())
+onBeforeUnmount(() => {
+  abortCtrl.value?.abort()
+  unbindAnchors?.()
+})
 </script>
 
 <template>
@@ -576,8 +745,8 @@ onBeforeUnmount(() => abortCtrl.value?.abort())
         </div>
     </aside>
 
-    <!-- 聊天主区 -->
-    <div class="chat-main">
+    <!-- 聊天主区（panel-open：来源面板打开时消息区/输入区右侧避让） -->
+    <div class="chat-main" :class="{ 'panel-open': srcPanelOpen }">
       <div class="chat-head">
         <span class="t">{{ kbName || '…' }}</span>
         <!-- MVP2：当前组合摘要 chip 常驻顶栏（绿色），无需打开抽屉即可确认 -->
@@ -601,7 +770,7 @@ onBeforeUnmount(() => abortCtrl.value?.abort())
               <div>我会根据知识库的内容回答你的问题，先输入一个问题试试吧。</div>
             </div>
 
-            <div v-for="(m, i) in activeSession.messages" :key="i" class="msg" :class="m.role === 'user' ? 'user' : 'ai'">
+            <div v-for="(m, i) in activeSession.messages" :key="i" class="msg" :class="m.role === 'user' ? 'user' : 'ai'" :data-mi="i">
               <div class="who">{{ m.role === 'user' ? '我' : 'AI' }}</div>
               <div class="msg-body">
                 <div v-if="m.role === 'user'" class="bubble">{{ m.content }}</div>
@@ -610,18 +779,17 @@ onBeforeUnmount(() => abortCtrl.value?.abort())
                   <span class="wait-hint">正在检索知识库并生成回答…</span>
                 </div>
                 <div v-else class="bubble md-body" :class="{ streaming: m.streaming }" v-html="renderMd(bodyOf(m.content))"></div>
-                <!-- 引用来源：标签 + 来源卡，弱化为内容的补充信息 -->
-                <div v-if="m.role === 'assistant' && refsOf(m.content).length" class="citations">
-                  <span class="cites-label">
-                    <svg aria-hidden="true" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7" /><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" /></svg>
-                    引用来源
-                  </span>
-                  <span v-for="(r, ri) in refsOf(m.content)" :key="ri" class="cite" :title="r">
-                    <span class="cite-no">{{ ri + 1 }}</span>
-                    <svg class="doc-ic" aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6z" /><path d="M14 3v6h6" /></svg>
-                    <span class="cite-name">{{ r }}</span>
-                  </span>
-                </div>
+                <!-- MVP3 v4 收纳式：来源收纳为回答末尾单枚 chip（全部来源唯一入口；
+                     直答/缓存命中无 citations，chip 与锚点都不出现） -->
+                <button
+                  v-if="m.role === 'assistant' && !m.streaming && m.citations"
+                  type="button"
+                  class="src-chip"
+                  title="查看本次回答的全部依据（文档 / 实体 / 关系）"
+                  @click="openSrcPanelByChip(i)"
+                >
+                  📎 依据来源 <b>{{ srcN(m).doc }}</b> 文档<span class="sc-sep">·</span><b>{{ srcN(m).ent }}</b> 实体<span class="sc-sep">·</span><b>{{ srcN(m).rel }}</b> 关系
+                </button>
                 <div v-if="m.role === 'assistant' && !m.streaming && m.content" class="msg-actions">
                   <button class="icon-action" title="复制回答" aria-label="复制回答" @click="copyMsg(m)">
                     <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
@@ -673,6 +841,9 @@ onBeforeUnmount(() => abortCtrl.value?.abort())
           <button v-else class="btn btn-primary" :disabled="!input.trim()" aria-label="发送消息" @click="send">发送</button>
         </div>
       </div>
+
+      <!-- MVP3 v4：右侧来源面板（340px 滑入；关闭方式 ×/Esc/切会话，由 open 驱动） -->
+      <SrcPanel ref="srcPanelEl" :open="srcPanelOpen" :citations="srcCits" @close="closeSrcPanel" @jump="onPanelJump" />
     </div>
 
     <!-- MVP2：收藏弹窗（默认全选 + 全选/反选/单选/完成） -->
