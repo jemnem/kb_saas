@@ -3079,36 +3079,58 @@ function drawNode(ctx,n,ts){
   const sc = sel ? 1.6 : 1;
   const r=Math.max(1.5, n.r*0.6*ap*gCam.k*sc*(1+Math.sin(ts*0.0022+n.tw)*0.06));
   ctx.globalAlpha = dim ? gPal.dim : 1;
-  const halo=ctx.createRadialGradient(p.x,p.y,r*0.4, p.x,p.y,r*2.8);
-  halo.addColorStop(0, hexA(c, sel?0.5:0.28)); halo.addColorStop(1, hexA(c,0));
-  ctx.fillStyle=halo; ctx.beginPath(); ctx.arc(p.x,p.y,r*2.8,0,7); ctx.fill();
-  ctx.strokeStyle=hexA(c,0.55); ctx.lineWidth=1;
-  const L=r*(sel?3.2:2.2)*(1+Math.sin(ts*0.003+n.tw)*0.1);
+  /* 钻石星辰：冰蓝晶体 + 切面棱线 + 顶点闪烁（2026-12-14 用户点名试做） */
+  const ICE_CORE='#f2fbff', ICE_MID='#a8dcff', ICE_DEEP='#4a90d9';
+  const halo=ctx.createRadialGradient(p.x,p.y,r*0.4, p.x,p.y,r*3);
+  halo.addColorStop(0,'rgba(168,220,255,'+(sel?0.5:0.26)+')'); halo.addColorStop(1,'rgba(168,220,255,0)');
+  ctx.fillStyle=halo; ctx.beginPath(); ctx.arc(p.x,p.y,r*3,0,7); ctx.fill();
+  /* 淡冰蓝十字底芒（选中更亮更长） */
+  ctx.strokeStyle='rgba(190,230,255,'+(sel?0.6:0.28)+')'; ctx.lineWidth=1;
+  const L=r*(sel?3:2)*(1+Math.sin(ts*0.003+n.tw)*0.1);
   ctx.beginPath();
   ctx.moveTo(p.x-L,p.y); ctx.lineTo(p.x+L,p.y);
   ctx.moveTo(p.x,p.y-L); ctx.lineTo(p.x,p.y+L);
   ctx.stroke();
-  /* 五角星本体（替代圆形） */
+  /* 钻石本体：菱形轮廓（台面腰带偏上）+ 冠部/亭部切面棱线 */
+  const rot = sel ? ts*0.0006 : 0; // 选中缓慢旋转
   ctx.save();
   ctx.translate(p.x,p.y);
-  ctx.rotate(n.ang+Math.sin(ts*0.0005+n.tw)*0.1);
-  ctx.scale(r,r);
+  ctx.rotate(n.ang*0.2 + rot);
+  const W=r*0.78, TOPY=-r*0.92, BELT=-r*0.05, BOT=r*1.05;
+  const g=ctx.createLinearGradient(0,TOPY,0,BOT);
+  g.addColorStop(0,ICE_CORE); g.addColorStop(0.45,ICE_MID); g.addColorStop(1,ICE_DEEP);
   ctx.beginPath();
-  for(let i=0;i<10;i++){
-    const rad=(i%2===0)?1:0.5;
-    const a=-Math.PI/2+i*Math.PI/5;
-    if(i===0) ctx.moveTo(Math.cos(a)*rad, Math.sin(a)*rad);
-    else ctx.lineTo(Math.cos(a)*rad, Math.sin(a)*rad);
-  }
-  ctx.closePath();
-  ctx.fillStyle=c; ctx.shadowColor=c; ctx.shadowBlur=sel?26:(hi?18:12);
+  ctx.moveTo(0,TOPY); ctx.lineTo(W,BELT); ctx.lineTo(0,BOT); ctx.lineTo(-W,BELT); ctx.closePath();
+  ctx.fillStyle=g; ctx.shadowColor=ICE_MID; ctx.shadowBlur=sel?24:(hi?16:10);
   ctx.fill(); ctx.shadowBlur=0;
+  /* 切面棱线：腰带两端 → 上顶点/下尖端 + 台面小菱形 */
+  ctx.strokeStyle='rgba(255,255,255,'+(sel?0.95:0.65)+')'; ctx.lineWidth=sel?1.4:1;
+  ctx.beginPath();
+  ctx.moveTo(-W,BELT); ctx.lineTo(0,TOPY); ctx.lineTo(W,BELT);
+  ctx.moveTo(-W,BELT); ctx.lineTo(0,BOT); ctx.lineTo(W,BELT);
+  ctx.moveTo(-W,BELT); ctx.lineTo(W,BELT);
+  ctx.stroke();
+  ctx.strokeStyle='rgba(230,248,255,'+(sel?0.8:0.45)+')';
+  ctx.beginPath();
+  ctx.moveTo(-W*0.45,BELT); ctx.lineTo(0,TOPY*0.35+BELT*0.65); ctx.lineTo(W*0.45,BELT); ctx.lineTo(0,BELT*1.6); ctx.closePath();
+  ctx.stroke();
   ctx.restore();
-  ctx.beginPath(); ctx.arc(p.x,p.y,Math.max(1,r*0.24),0,7);
-  ctx.fillStyle='rgba(255,255,255,.9)'; ctx.fill();
+  /* 顶点闪烁：低频随机 sparkle，十字小星芒 */
+  if(((ts*0.0004+n.tw*0.13)%1) < (sel?0.12:0.06)){
+    const sx=p.x+W*0.7*(n.tw>3?1:-1), sy=p.y+BELT;
+    ctx.strokeStyle='rgba(255,255,255,.95)'; ctx.lineWidth=1;
+    const sl=r*(sel?0.9:0.55);
+    ctx.beginPath();
+    ctx.moveTo(sx-sl,sy); ctx.lineTo(sx+sl,sy);
+    ctx.moveTo(sx,sy-sl); ctx.lineTo(sx,sy+sl);
+    ctx.stroke();
+    ctx.fillStyle='rgba(255,255,255,.95)'; ctx.beginPath(); ctx.arc(sx,sy,1.3,0,7); ctx.fill();
+  } else {
+    ctx.fillStyle='rgba(255,255,255,.92)'; ctx.beginPath(); ctx.arc(p.x,p.y+BELT*0.4,Math.max(1,r*0.16),0,7); ctx.fill();
+  }
   if(sel){
     ctx.setLineDash([5,5]); ctx.lineDashOffset=-ts*0.02;
-    ctx.strokeStyle=hexA(c,0.9); ctx.lineWidth=1.4;
+    ctx.strokeStyle='rgba(200,236,255,.9)'; ctx.lineWidth=1.4;
     ctx.beginPath(); ctx.arc(p.x,p.y,r+7,0,7); ctx.stroke();
     ctx.setLineDash([]);
   }
