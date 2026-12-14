@@ -168,6 +168,8 @@ const byId = new Map<string, CanvasNode>()
 const edges: CanvasEdge[] = []
 const edgeKeys = new Set<string>() // src+tgt（无向）去重
 const hidden = new Set<string>() // 图例勾选隐藏的实体类型
+const depthHidden = new Set<string>() // 层级筛选：距展开原点超过 expandDepth 的节点 id
+let originId: string | null = null // 展开原点：最近一次 expand / locate 成功的节点
 
 type Sel = { kind: 'node'; id: string } | { kind: 'edge'; index: number } | null
 let sel: Sel = null
@@ -202,8 +204,18 @@ let stars: {
 let nebulas: { x: number; y: number; r: number; c: string; base?: boolean }[] = []
 let meteor: { x: number; y: number; vx: number; vy: number; life: number } | null = null
 let meteorNext = 0
-let synapses: { x: number; y: number; ph: number; spd: number; r: number }[] = []
-let synLinks: [number, number][] = []
+
+// 大脑轮廓（神经元主题背景，移植原型 BRAIN_CTRLS）：局部坐标采样一次，
+// 绘制时按 brainAnchor（节点云质心 + 缩放）变换到世界坐标，随布局收敛重锚
+let BRAIN_PTS: { x: number; y: number }[] = [] // catmull 平滑后的局部轮廓点
+let brainWorldPts: { x: number; y: number }[] = [] // 变换到世界坐标的轮廓点
+let brainPath: Path2D | null = null
+let brainDeco: { x: number; y: number; r: number; ph: number; spd: number; cortex: boolean }[] = []
+let brainDecoLinks: [number, number][] = []
+let brainBB: { minX: number; maxX: number; minY: number; maxY: number } | null = null
+let brainAnchor = { cx: 0, cy: 0, s: 1 }
+let brainReady = false
+let brainDirty = true
 
 let vignette: CanvasGradient | null = null
 const haloSprites = new Map<string, HTMLCanvasElement>()
@@ -305,10 +317,15 @@ function rr(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: num
 
 // ---------- 命中检测（移植原型 mouse 命中逻辑） ----------
 
+/** 节点是否可见：图例类型隐藏与层级筛选任一命中即隐藏 */
+function nodeVisible(n: CanvasNode): boolean {
+  return !hidden.has(n.type) && !depthHidden.has(n.id)
+}
+
 function pickNode(p: { x: number; y: number }): CanvasNode | null {
   for (let i = nodes.length - 1; i >= 0; i--) {
     const n = nodes[i]
-    if (hidden.has(n.type)) continue
+    if (!nodeVisible(n)) continue
     const s = w2s(n)
     if (Math.hypot(p.x - s.x, p.y - s.y) < n.r * cam.k + 7) return n
   }
@@ -321,7 +338,7 @@ function pickEdge(p: { x: number; y: number }): number | null {
     const a = byId.get(e.src)
     const b = byId.get(e.tgt)
     if (!a || !b) continue
-    if (hidden.has(a.type) || hidden.has(b.type)) continue
+    if (!nodeVisible(a) || !nodeVisible(b)) continue
     const pts = edgePath(e, i).map(w2s)
     for (let k = 0; k < pts.length - 1; k++) {
       const dx = pts[k + 1].x - pts[k].x
@@ -388,6 +405,10 @@ function zoomStep(f: number) {
 
 function resetView() {
   clearSelection()
+  // 重置视图同时清掉展开原点与层级筛选，回到总览基线
+  originId = null
+  depthHidden.clear()
+  updateShownCount()
   fitView(false)
 }
 
@@ -526,37 +547,213 @@ function buildNebulas() {
   nebulas.push({ x: 0, y: 0, r: 470, c: '120,140,200', base: true })
 }
 
-/** 神经元主题的突触装饰点（屏幕空间）+ 近邻连线 */
-function buildSynapses() {
-  synapses = []
-  synLinks = []
-  for (let i = 0; i < 90; i++) {
-    synapses.push({
-      x: Math.random(),
-      y: Math.random(),
-      ph: Math.random() * 7,
-      spd: 0.5 + Math.random() * 1.4,
-      r: 1.1 + Math.random() * 1.6,
-    })
-  }
-  for (let i = 0; i < synapses.length; i++) {
-    for (let j = i + 1; j < synapses.length; j++) {
-      const dx = synapses[i].x - synapses[j].x
-      const dy = synapses[i].y - synapses[j].y
-      if (dx * dx + dy * dy < 0.008) synLinks.push([i, j])
+/* --- 大脑轮廓（侧视 · 面向右侧 · 局部坐标，同原型 BRAIN_CTRLS） ---
+   保留单一力导向布局：轮廓作为背景装饰锚定到节点云质心，而非锚定节点坐标 */
+const BRAIN_CTRLS: number[][] = [
+  [585, 640], [560, 600], [480, 585], [400, 590], [330, 585], [300, 545],
+  [280, 585], [220, 600], [170, 570], [160, 520], [150, 460], [140, 390],
+  [160, 320], [210, 250], [290, 190], [380, 150], [480, 125], [580, 115],
+  [680, 125], [760, 165], [820, 220], [850, 290], [855, 360], [820, 430],
+  [760, 480], [690, 505], [640, 555], [610, 600],
+]
+
+function catmullClosed(pts: number[][], seg: number) {
+  const out: { x: number; y: number }[] = []
+  for (let i = 0; i < pts.length; i++) {
+    const p0 = pts[(i - 1 + pts.length) % pts.length]
+    const p1 = pts[i]
+    const p2 = pts[(i + 1) % pts.length]
+    const p3 = pts[(i + 2) % pts.length]
+    for (let t = 0; t < seg; t++) {
+      const u = t / seg
+      const u2 = u * u
+      const u3 = u2 * u
+      out.push({
+        x: 0.5 * (2 * p1[0] + (-p0[0] + p2[0]) * u + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * u2 + (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * u3),
+        y: 0.5 * (2 * p1[1] + (-p0[1] + p2[1]) * u + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * u2 + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * u3),
+      })
     }
   }
+  return out
+}
+
+function pointInBrain(p: { x: number; y: number }): boolean {
+  const P = BRAIN_PTS
+  let inside = false
+  for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+    if (P[i].y > p.y !== P[j].y > p.y && p.x < ((P[j].x - P[i].x) * (p.y - P[i].y)) / (P[j].y - P[i].y) + P[i].x)
+      inside = !inside
+  }
+  return inside
+}
+
+function distToBrainEdge(p: { x: number; y: number }): number {
+  let best = 1e9
+  const P = BRAIN_PTS
+  for (let i = 0; i < P.length; i++) {
+    const a = P[i]
+    const b = P[(i + 1) % P.length]
+    const dx = b.x - a.x
+    const dy = b.y - a.y
+    const l2 = dx * dx + dy * dy || 1
+    let t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2
+    t = Math.max(0, Math.min(1, t))
+    best = Math.min(best, Math.hypot(p.x - (a.x + dx * t), p.y - (a.y + dy * t)))
+  }
+  return best
+}
+
+/** 采样一次（局部坐标）：皮层密（距轮廓 62 内 110 点）、内核疏（34 点），近邻连突触 */
+function buildBrainLocal() {
+  BRAIN_PTS = catmullClosed(BRAIN_CTRLS, 10)
+  const xs = BRAIN_PTS.map((p) => p.x)
+  const ys = BRAIN_PTS.map((p) => p.y)
+  brainBB = {
+    minX: Math.min(...xs),
+    maxX: Math.max(...xs),
+    minY: Math.min(...ys),
+    maxY: Math.max(...ys),
+  }
+  brainDeco = []
+  brainDecoLinks = []
+  let cortex = 0
+  let inner = 0
+  let tries = 0
+  while ((cortex < 110 || inner < 34) && tries < 6000) {
+    tries++
+    const p = {
+      x: brainBB.minX + Math.random() * (brainBB.maxX - brainBB.minX),
+      y: brainBB.minY + Math.random() * (brainBB.maxY - brainBB.minY),
+    }
+    if (!pointInBrain(p)) continue
+    const isCortex = distToBrainEdge(p) < 62
+    if (isCortex && cortex < 110) {
+      brainDeco.push({ x: p.x, y: p.y, r: 1.3 + Math.random() * 1.5, ph: Math.random() * 7, spd: 0.6 + Math.random() * 1.5, cortex: true })
+      cortex++
+    } else if (!isCortex && inner < 34 && Math.random() < 0.4) {
+      brainDeco.push({ x: p.x, y: p.y, r: 1.1 + Math.random() * 1.1, ph: Math.random() * 7, spd: 0.5 + Math.random() * 1.2, cortex: false })
+      inner++
+    }
+  }
+  brainDeco.forEach((pt, i) => {
+    const near: { j: number; d: number }[] = []
+    brainDeco.forEach((q, j) => {
+      if (j === i) return
+      const d = Math.hypot(pt.x - q.x, pt.y - q.y)
+      if (d < 95) near.push({ j, d })
+    })
+    near.sort((a, b) => a.d - b.d)
+    near.slice(0, 2).forEach((x) => {
+      if (i < x.j) brainDecoLinks.push([i, x.j])
+    })
+  })
+}
+
+/** 大脑轮廓锚定节点云：质心为锚、缩放到覆盖节点包围盒（布局收敛期间每帧重锚） */
+function rebuildBrainWorld() {
+  brainDirty = false
+  if (!nodes.length || !brainBB) {
+    brainReady = false
+    return
+  }
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  let cx = 0
+  let cy = 0
+  for (const n of nodes) {
+    if (n.x < minX) minX = n.x
+    if (n.x > maxX) maxX = n.x
+    if (n.y < minY) minY = n.y
+    if (n.y > maxY) maxY = n.y
+    cx += n.x
+    cy += n.y
+  }
+  cx /= nodes.length
+  cy /= nodes.length
+  const bw = brainBB.maxX - brainBB.minX
+  const bh = brainBB.maxY - brainBB.minY
+  // 覆盖节点云（留 14% 余量）；同时保证大脑轮廓完整落在画布内——
+  // 节点云很小时按画布尺寸收缩（否则下限会把轮廓撑出画面），大库封顶防溢出
+  const fit = Math.min(((maxX - minX) * 1.14) / bw, ((maxY - minY) * 1.14) / bh)
+  const canvasFit = (Math.min(cssW, cssH) * 0.94) / Math.max(bw, bh)
+  const s = Math.max(0.55, Math.min(fit, canvasFit, 2.4))
+  brainAnchor = { cx, cy, s }
+  const lcx = (brainBB.minX + brainBB.maxX) / 2
+  const lcy = (brainBB.minY + brainBB.maxY) / 2
+  brainWorldPts = BRAIN_PTS.map((p) => ({ x: cx + (p.x - lcx) * s, y: cy + (p.y - lcy) * s }))
+  const path = new Path2D()
+  const P = brainWorldPts
+  path.moveTo(P[0].x, P[0].y)
+  for (let i = 1; i <= P.length; i++) {
+    const cur = P[i % P.length]
+    const nxt = P[(i + 1) % P.length]
+    path.quadraticCurveTo(cur.x, cur.y, (cur.x + nxt.x) / 2, (cur.y + nxt.y) / 2)
+  }
+  path.closePath()
+  brainPath = path
+  brainReady = true
 }
 
 // ---------- 数据合并（去重 + 局部布局） ----------
 
+/** 画面可见实体数：同时排除类型隐藏与层级筛选命中的节点 */
+function updateShownCount() {
+  let c = 0
+  for (const n of nodes) if (nodeVisible(n)) c++
+  shownCount.value = c
+}
+
 function syncStats(data: GraphData | undefined, isOverview = false) {
-  shownCount.value = nodes.length
+  updateShownCount()
   if (data) {
     totalCount.value = data.total_nodes
     // is_truncated 只采信总览口径；expand 的截断语义针对子图，不覆盖
     if (isOverview) truncated.value = data.is_truncated
   }
+}
+
+/** 层级筛选（走查增强 #2 升级）：以展开原点为根，对画布现有节点/边做无向 BFS，
+ *  距离 > expandDepth 的节点隐藏（含关联边），≤ expandDepth 的恢复显示。
+ *  尚未发生展开（无原点）时不动任何节点——总览基线不受影响。 */
+function applyDepthFilter() {
+  depthHidden.clear()
+  if (originId && byId.has(originId)) {
+    const depth = expandDepth.value
+    const adj = new Map<string, string[]>()
+    for (const e of edges) {
+      let a = adj.get(e.src)
+      if (!a) adj.set(e.src, (a = []))
+      a.push(e.tgt)
+      let b = adj.get(e.tgt)
+      if (!b) adj.set(e.tgt, (b = []))
+      b.push(e.src)
+    }
+    const dist = new Map<string, number>([[originId, 0]])
+    const queue = [originId]
+    for (let qi = 0; qi < queue.length; qi++) {
+      const cur = queue[qi]
+      const d = dist.get(cur)!
+      if (d >= depth) continue
+      for (const nb of adj.get(cur) ?? []) {
+        if (!dist.has(nb)) {
+          dist.set(nb, d + 1)
+          queue.push(nb)
+        }
+      }
+    }
+    for (const n of nodes) if (!dist.has(n.id)) depthHidden.add(n.id)
+    // 被筛掉的选中项自动清除（与图例隐藏同款处理）
+    if (sel) {
+      if (sel.kind === 'node' && depthHidden.has(sel.id)) clearSelection()
+      else if (sel.kind === 'edge') {
+        const e = edges[sel.index]
+        if (e && (depthHidden.has(e.src) || depthHidden.has(e.tgt))) clearSelection()
+      }
+    }
+  }
+  updateShownCount()
 }
 
 /** 把接口返回合并进画布：节点按 id 去重、边按 src+tgt 去重；seed 给定时新节点散布其附近 */
@@ -597,12 +794,13 @@ function mergeGraph(
       description: raw.description ?? '',
       filePath: raw.file_path ?? '',
       degree: deg,
-      r: 9 + Math.min(16, 2.2 * Math.sqrt(deg)),
+      // 胞体半径同原型量级（11 + deg*2.3），按 sqrt 收敛防止 300 节点时爆表
+      r: 10 + Math.min(18, 3.2 * Math.sqrt(deg)),
       x,
       y,
       vx: 0,
       vy: 0,
-      born: t0 + seq * 40,
+      born: t0 + seq * 55, // 出场 stagger 同原型 55ms
       tw: Math.random() * 7,
       ang: Math.random() * Math.PI * 2,
       active: true,
@@ -613,6 +811,7 @@ function mergeGraph(
     affected.add(node)
     addedNodes++
     seq++
+    brainDirty = true // 节点云变化 → 大脑轮廓需重锚（首帧空数据已重锚过一次，此处不置位会永远停在空锚）
   }
   for (const raw of data.edges) {
     const ea = byId.get(raw.src)
@@ -674,6 +873,7 @@ function toggleType(type: string, ev: Event) {
       if (e && (hidden.has(byId.get(e.src)?.type ?? '') || hidden.has(byId.get(e.tgt)?.type ?? ''))) clearSelection()
     }
   }
+  updateShownCount() // 类型隐藏参与可见数统计（与层级筛选叠加）
 }
 
 // ---------- 选中与详情面板 ----------
@@ -745,9 +945,16 @@ function clearSelection() {
 // ---------- 展开邻居 / 搜索定位 ----------
 
 /** 展开层级（走查增强 #2：热点实体可控连接长度，默认 3 层，工具栏可调 1/2/3）。
- *  每次展开另有接口节点数上限（EXPAND_LIMIT）与画布 300 上限双重收敛。 */
+ *  每次展开另有接口节点数上限（EXPAND_LIMIT）与画布 300 上限双重收敛。
+ *  层级同时是画面筛选器：变更时以原点为根 BFS 重算可见范围。 */
 const expandDepth = ref<1 | 2 | 3>(3)
 const EXPAND_LIMIT = 120
+
+watch(expandDepth, (d) => {
+  if (!originId) return // 尚未展开过：总览基线不受层级影响
+  applyDepthFilter()
+  toast(`已切换为 ${d} 层视图：距「${byId.get(originId)?.id ?? ''}」超出 ${d} 层的实体已隐藏`)
+})
 
 /** 详情面板「展开邻居」按钮入口（面板里只存 id，回到画布数据取节点） */
 function expandFromPanel() {
@@ -770,8 +977,17 @@ async function expandFromNode(n: CanvasNode) {
     return
   }
   const { addedNodes, addedEdges } = mergeGraph(data, n)
+  // 记录展开原点并按当前层级重算可见范围：已画出来的第 N+1 层节点会被隐藏
+  originId = n.id
+  applyDepthFilter()
   if (!addedNodes && !addedEdges) toast('该实体的邻居已全部加载')
-  else toast(`已展开邻居：画面 ${nodes.length} 个实体 / 共 ${totalCount.value} 个`)
+  else toast(`已展开邻居：画面 ${updateShownCountAndTotal()} 个实体 / 共 ${totalCount.value} 个`)
+}
+
+/** 展开提示里的「画面 N 个」用筛选后的可见数 */
+function updateShownCountAndTotal(): number {
+  updateShownCount()
+  return shownCount.value
 }
 
 /** 搜索结果 / ?focus= 定位：expand 一层邻居 → 居中 + 脉冲高亮 */
@@ -795,8 +1011,11 @@ async function locateEntity(label: string) {
     else selectNode(label, { focus: true, pulse: true })
     return
   }
+  // 定位成功即成为新的展开原点：以它为根按当前层级重筛画面
+  originId = label
+  applyDepthFilter()
   selectNode(label, { focus: true, pulse: true })
-  if (!before) toast(`已定位「${label}」：画面 ${nodes.length} 个实体`)
+  if (!before) toast(`已定位「${label}」：画面 ${shownCount.value} 个实体`)
 }
 
 /** ?focus= 溯源入口：先 search 把关键词解析成实际实体名（找不到提示并保持总览），再展开定位 */
@@ -912,7 +1131,7 @@ function haloSprite(type: string): HTMLCanvasElement {
   const c = sp.getContext('2d')
   if (c) {
     const g = c.createRadialGradient(64, 64, 26, 64, 64, 64)
-    g.addColorStop(0, colorWithAlpha(type, 0.3))
+    g.addColorStop(0, colorWithAlpha(type, 0.28))
     g.addColorStop(1, colorWithAlpha(type, 0))
     c.fillStyle = g
     c.fillRect(0, 0, 128, 128)
@@ -1080,42 +1299,66 @@ function drawSpace(c: CanvasRenderingContext2D, ts: number) {
   }
 }
 
-function drawSynapses(c: CanvasRenderingContext2D, ts: number) {
-  const par = 0.1
-  const pos = synapses.map((s) => ({
-    x: ((s.x * cssW - cam.tx * par) % cssW + cssW) % cssW,
-    y: ((s.y * cssH - cam.ty * par) % cssH + cssH) % cssH,
-  }))
+/** 神经元主题背景（移植原型 drawBrain）：脑体填充 + 发光轮廓 + 皮层密/内核疏的突触装饰。
+ *  世界坐标绘制（translate/scale 相机），lineWidth/blur 随缩放，观感与原型一致 */
+function drawBrain(c: CanvasRenderingContext2D, ts: number) {
+  if (!brainReady || !brainPath || !brainBB) return
+  const bb = brainBB
+  const lcx = (bb.minX + bb.maxX) / 2
+  const lcy = (bb.minY + bb.maxY) / 2
+  const { cx, cy, s } = brainAnchor
+  const toW = (p: { x: number; y: number }) => ({ x: cx + (p.x - lcx) * s, y: cy + (p.y - lcy) * s })
+  c.save()
+  c.translate(cam.tx, cam.ty)
+  c.scale(cam.k, cam.k)
+  // 脑体填充 + 发光轮廓（智慧载体）
+  const rg = c.createRadialGradient(cx, cy, 60 * s, cx, cy, 470 * s)
+  rg.addColorStop(0, 'rgba(22,74,48,.55)')
+  rg.addColorStop(1, 'rgba(8,26,17,.12)')
+  c.fillStyle = rg
+  c.fill(brainPath)
+  c.strokeStyle = 'rgba(63,208,140,.6)'
+  c.lineWidth = 2
+  c.shadowColor = '#3fd08c'
+  c.shadowBlur = 18
+  c.stroke(brainPath)
+  c.shadowBlur = 0
+  // 突触网络：皮层密、内核疏
   c.lineWidth = 1
-  for (const [i, j] of synLinks) {
-    c.strokeStyle = 'rgba(63,208,140,.08)'
+  for (const [ia, ib] of brainDecoLinks) {
+    const p = toW(brainDeco[ia])
+    const q = toW(brainDeco[ib])
+    c.strokeStyle = `rgba(63,208,140,${brainDeco[ia].cortex ? 0.13 : 0.08})`
     c.beginPath()
-    c.moveTo(pos[i].x, pos[i].y)
-    c.lineTo(pos[j].x, pos[j].y)
+    c.moveTo(p.x, p.y)
+    c.lineTo(q.x, q.y)
     c.stroke()
   }
-  synapses.forEach((s, i) => {
-    let a = 0.3 + 0.4 * Math.abs(Math.sin(ts * s.spd + s.ph))
-    let r = s.r
+  // 装饰神经元：静息闪烁 + 随机放电（参数同原型：0.00045 相位步进、5% 放电窗口）
+  brainDeco.forEach((pt, i) => {
+    let a = 0.3 + 0.4 * Math.abs(Math.sin(ts * pt.spd + pt.ph))
+    let r = pt.r * s
     if (((ts * 0.00045 + i * 0.131) % 1) < 0.05) {
       a = 1
       r += 0.9
       c.shadowColor = '#8dffbe'
       c.shadowBlur = 9
     }
+    const p = toW(pt)
     c.fillStyle = `rgba(141,255,190,${a})`
     c.beginPath()
-    c.arc(pos[i].x, pos[i].y, r, 0, 7)
+    c.arc(p.x, p.y, r, 0, 7)
     c.fill()
     c.shadowBlur = 0
   })
+  c.restore()
 }
 
 function drawEdge(c: CanvasRenderingContext2D, e: CanvasEdge, i: number, ts: number) {
   const a = byId.get(e.src)
   const b = byId.get(e.tgt)
   if (!a || !b) return
-  if (hidden.has(a.type) || hidden.has(b.type)) return
+  if (!nodeVisible(a) || !nodeVisible(b)) return
   const pal = PALETTES[theme.value]
   const pts = edgePath(e, i).map(w2s)
   if (pts.length < 2) return
@@ -1171,7 +1414,7 @@ function drawEdge(c: CanvasRenderingContext2D, e: CanvasEdge, i: number, ts: num
 }
 
 function drawNode(c: CanvasRenderingContext2D, n: CanvasNode, ts: number) {
-  if (hidden.has(n.type)) return
+  if (!nodeVisible(n)) return
   const el = ts - n.born
   if (el < 0) return
   const pal = PALETTES[theme.value]
@@ -1184,10 +1427,20 @@ function drawNode(c: CanvasRenderingContext2D, n: CanvasNode, ts: number) {
   const breathe = theme.value === 'cosmic' ? 1 + Math.sin(ts * 0.0022 + n.tw) * 0.06 : 1
   const r = Math.max(2, n.r * ap * cam.k * breathe)
   c.globalAlpha = dim ? pal.dim : 1
-  // 光晕：缓存的径向渐变精灵（性能红线：300 节点也要流畅）
-  const sp = haloSprite(n.type)
-  const hs = r * 2.8
-  c.drawImage(sp, p.x - hs, p.y - hs, hs * 2, hs * 2)
+  // 光晕：选中用动态径向渐变（原型 halo 峰值 0.5），其余用缓存精灵（0.28 同原型常态值）
+  if (selected) {
+    const halo = c.createRadialGradient(p.x, p.y, r * 0.4, p.x, p.y, r * 2.8)
+    halo.addColorStop(0, colorWithAlpha(n.type, 0.5))
+    halo.addColorStop(1, colorWithAlpha(n.type, 0))
+    c.fillStyle = halo
+    c.beginPath()
+    c.arc(p.x, p.y, r * 2.8, 0, 7)
+    c.fill()
+  } else {
+    const sp = haloSprite(n.type)
+    const hs = r * 2.8
+    c.drawImage(sp, p.x - hs, p.y - hs, hs * 2, hs * 2)
+  }
   if (theme.value === 'neuron') {
     // 突触触角：四向微摆
     c.strokeStyle = colorWithAlpha(n.type, 0.45)
@@ -1217,6 +1470,10 @@ function drawNode(c: CanvasRenderingContext2D, n: CanvasNode, ts: number) {
   if (selected || hi) {
     c.shadowColor = col
     c.shadowBlur = selected ? 26 : 18
+  } else if (nodes.length <= 150) {
+    // 原型所有可见胞体都有 shadowBlur 12 的辉光；节点多时改由精灵光晕承担，保 60fps
+    c.shadowColor = col
+    c.shadowBlur = 12
   }
   c.fill()
   c.shadowBlur = 0
@@ -1294,12 +1551,14 @@ function loop(ts: number) {
       camTarget = null
   }
   if (fade > 0) fade = Math.max(0, fade - 0.05)
+  // 大脑轮廓锚定节点云：布局收敛期间跟随重锚，静止后仅在数据变化时重锚一次
+  if (alpha > 0 || brainDirty) rebuildBrainWorld()
   const pal = PALETTES[theme.value]
   c.setTransform(dpr, 0, 0, dpr, 0, 0)
   c.fillStyle = pal.bg
   c.fillRect(0, 0, cssW, cssH)
   if (theme.value === 'cosmic') drawSpace(c, ts)
-  else drawSynapses(c, ts)
+  else drawBrain(c, ts)
   if (vignette) {
     c.fillStyle = vignette
     c.fillRect(0, 0, cssW, cssH)
@@ -1344,6 +1603,8 @@ async function loadOverview() {
     edges.length = 0
     edgeKeys.clear()
     hidden.clear()
+    originId = null
+    depthHidden.clear()
     sel = null
     neighbors = new Set<string>()
     panel.value = null
@@ -1362,7 +1623,7 @@ onMounted(async () => {
   const canvas = canvasEl.value
   ctx = canvas?.getContext('2d') ?? null
   buildStars()
-  buildSynapses()
+  buildBrainLocal() // 大脑轮廓与突触装饰在局部坐标采样一次
   resizeCanvas()
   bindEvents()
   rafId = requestAnimationFrame(loop)
@@ -1434,13 +1695,13 @@ onBeforeUnmount(() => {
         <button :class="{ active: theme === 'neuron' }" @click="setTheme('neuron')">神经元网络</button>
         <button :class="{ active: theme === 'cosmic' }" @click="setTheme('cosmic')">宇宙星空</button>
       </div>
-      <!-- 展开层级（走查增强 #2）：热点实体的连接长度可控 -->
+      <!-- 展开层级（走查增强 #2）：既是 expand 请求层数，也是画面动态筛选器 -->
       <div class="depth-switch" role="group" aria-label="展开层级">
         <button
           v-for="d in ([1, 2, 3] as const)"
           :key="d"
           :class="{ active: expandDepth === d }"
-          :title="`展开 ${d} 层邻居`"
+          :title="`以最近展开原点为中心，显示 ${d} 层内的实体`"
           @click="expandDepth = d"
         >
           {{ d }} 层
@@ -1487,7 +1748,7 @@ onBeforeUnmount(() => {
 
     <!-- 操作提示 -->
     <div v-if="!emptyState && !loading && !errorMsg" class="graph-hint">
-      拖拽平移 · 滚轮缩放 · 点击节点 / 连线查看详情 · 双击空白复位 · 节点可拖动
+      拖拽平移 · 滚轮缩放 · 点击节点 / 连线查看详情 · 双击空白复位 · 节点可拖动 · 层级按钮筛选画面
     </div>
 
     <!-- 返回问答胶囊（?from=chat 溯源联动） -->
