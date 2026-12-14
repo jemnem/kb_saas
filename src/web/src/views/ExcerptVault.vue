@@ -265,7 +265,8 @@ function goBackChat() {
             <div class="ht">
               <div class="t">{{ detail.title }}</div>
               <div class="meta">
-                <span v-if="detail.source_session_id">🗂 来自会话 {{ detail.source_session_id.slice(0, 12) }}…</span>
+                <span v-if="detail.source_session_title">🗂 来自会话「{{ detail.source_session_title }}」</span>
+                <span v-else-if="detail.source_session_id">🗂 来源会话已删除</span>
                 <span>🧩 {{ turnsCount }} 轮</span>
                 <span>🕒 收藏于 {{ fmtTime(detail.created_at) }}</span>
               </div>

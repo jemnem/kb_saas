@@ -72,6 +72,7 @@
   padding: 6px;
 }
 .session-item {
+  position: relative;
   padding: 9px 12px;
   border-radius: 8px;
   font-size: 13px;
@@ -97,6 +98,52 @@
   padding: 18px 10px;
   line-height: 1.6;
 }
+/* MVP3：会话行内改名/删除（复用摘录收藏夹的重命名样式） */
+.session-item .sess-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.session-item .sess-acts {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.session-item:hover .sess-acts,
+.session-item.active .sess-acts {
+  opacity: 1;
+}
+.sess-act {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 3px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+}
+.sess-act:hover {
+  color: var(--brand-deep);
+  background: rgba(14, 107, 67, 0.1);
+}
+.sess-act.danger:hover {
+  color: #b42318;
+  background: rgba(180, 35, 24, 0.08);
+}
+.sess-rename {
+  width: 100%;
+  font-size: 13px;
+}
+.del-note {
+  color: var(--muted);
+  font-size: 12px;
+}
 .col-foot {
   padding: 10px;
 }
@@ -110,6 +157,7 @@
   border-radius: 12px;
   overflow: hidden;
   min-width: 0;
+  position: relative; /* 来源面板（.src-panel）absolute 定位的参照 */
 }
 .chat-head {
   padding: 14px 20px;
@@ -373,64 +421,91 @@
 .md-body :deep(th) {
   background: var(--brand-soft);
 }
-/* 引用来源区（### References）已标签化为来源 chips，正文不再重复渲染 */
-/* 引用来源：标签一行、每个来源卡独占一行，完整显示文档名 */
-.citations {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  margin-top: 6px;
+/* ===== MVP3 · 溯源 v4（收纳式：轻锚点 + 单一来源 chip + 右侧来源面板，对照原型 668-685 行） ===== */
+/* 正文锚点：默认仅 8% 品牌色底纹，hover 浮出虚线下划线，.on 实线标示「当前查看中」 */
+.cit-anchor {
+  cursor: pointer;
+  background: rgba(14, 107, 67, 0.08);
+  border-radius: 3px;
+  padding: 0 2px;
+  transition: background 0.15s;
 }
-.cites-label {
+.cit-anchor:hover {
+  background: rgba(14, 107, 67, 0.18);
+  border-bottom: 2px dotted var(--brand);
+}
+.cit-anchor.on {
+  background: rgba(14, 107, 67, 0.18);
+  border-bottom: 2px solid var(--brand);
+}
+/* 来源收纳 chip：回答末尾单枚，全部来源唯一入口 */
+.src-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 11px;
-  color: var(--muted);
-}
-.cite {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  padding: 4px 10px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  font-size: 12px;
-  color: var(--ink);
-  cursor: default;
-  transition: all 0.15s;
-}
-.cite:hover {
-  border-color: var(--brand);
-  color: var(--brand-deep);
-  background: var(--brand-soft);
-}
-.doc-ic {
-  color: var(--brand);
-  flex-shrink: 0;
-}
-.cite-name {
-  overflow-wrap: anywhere;
-  word-break: break-all;
-}
-.cite-no {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--brand-deep);
-  background: var(--brand-soft);
+  gap: 7px;
+  margin-top: 10px;
+  padding: 5px 12px;
+  border-radius: 999px;
   border: 1px solid var(--brand-line);
-  min-width: 16px;
-  height: 16px;
-  padding: 0 3px;
-  border-radius: 4px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
+  background: var(--brand-soft);
+  color: var(--brand-deep);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+  font-family: inherit;
+}
+.src-chip:hover {
+  border-color: var(--brand);
+  background: #fff;
+}
+.src-chip b {
+  font-weight: 700;
+}
+.src-chip .sc-sep {
+  color: var(--brand-line);
+}
+/* 锚点悬停轻提示：一行名称 + 类型，细节进面板 */
+.cite-tip {
+  position: fixed;
+  z-index: 900;
+  max-width: 280px;
+  background: #123527;
+  color: #eafff3;
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 7px 11px;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(15, 40, 25, 0.25);
+  display: none;
+  pointer-events: none;
+}
+.cite-tip.open {
+  display: block;
+  animation: ctIn 0.12s ease-out;
+}
+@keyframes ctIn {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.cite-tip .tt {
+  opacity: 0.72;
+  font-size: 11px;
+  margin-top: 1px;
+}
+/* 面板打开时聊天主区右侧避让（面板 340px + 余量），随滑入同步过渡 */
+.chat-main.panel-open .chat-msgs,
+.chat-main.panel-open .chat-input-zone {
+  padding-right: 352px;
+}
+.chat-msgs,
+.chat-input-zone {
+  transition: padding-right 0.28s cubic-bezier(0.2, 0.8, 0.25, 1);
 }
 
 /* ---------- 错误卡 ---------- */

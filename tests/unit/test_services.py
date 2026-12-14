@@ -121,27 +121,52 @@ def test_engine_return_compatibility_helper():
 
 
 async def test_build_context_injects_history_in_order(monkeypatch):
-    """历史正序注入 + 新会话自动生成 session_id——多轮连贯的根基。"""
+    """历史正序注入 + 会话归属校验（MVP3 会话实体化）。"""
     seen = {}
 
-    async def fake_recent(pool, *, tenant_id, kb_id, session_id, limit=10):
-        seen["sid"] = session_id
+    async def fake_recent(pool, *, conversation_id, limit=10):
+        seen["cid"] = conversation_id
         seen["limit"] = limit
-        return [] if session_id != "s1" else [
+        return [] if conversation_id != "s1" else [
             {"role": "user", "content": "第一问"},
             {"role": "assistant", "content": "第一答"},
         ]
 
+    async def fake_ensure(pool, *, tenant_id, user_id, kb_id, session_id):
+        seen["sid"] = session_id
+        return session_id or "s_new"  # 缺省 → 登记"新会话行"，id 与旧会话不同
+
     monkeypatch.setattr(query_service.conversation_repo, "list_recent", fake_recent)
-    ctx = await query_service.build_context(FakePool(), tenant_id="t", kb_id="k", session_id="s1")
-    assert seen["sid"] == "s1"  # 指定会话 → 原样查询
+    monkeypatch.setattr(query_service.conversation_repo, "ensure_session", fake_ensure)
+    ctx = await query_service.build_context(
+        FakePool(), tenant_id="t", user_id="u", kb_id="k", session_id="s1"
+    )
+    assert seen["sid"] == "s1"  # 指定会话 → 原样校验
     assert seen["limit"] == 10  # 缺省 5 轮 = 10 条（MVP1 行为不变）
     assert [h["role"] for h in ctx.history] == ["user", "assistant"]
     assert ctx.session_id == "s1"
 
-    ctx2 = await query_service.build_context(FakePool(), tenant_id="t", kb_id="k", session_id=None)
-    assert seen["sid"] == ctx2.session_id  # 缺省 → 服务层生成新会话 id
-    assert len(ctx2.session_id) == 32 and ctx2.history == []
+    ctx2 = await query_service.build_context(
+        FakePool(), tenant_id="t", user_id="u", kb_id="k", session_id=None
+    )
+    assert ctx2.session_id == "s_new"  # 缺省 → ensure_session 登记新会话行
+    assert ctx2.history == []
+
+
+async def test_build_context_rejects_foreign_session(monkeypatch):
+    """非本人/不存在的会话 → NotFoundError（404），不再悄悄接受。"""
+    from app.errors import NotFoundError
+
+    async def fake_ensure(pool, *, tenant_id, user_id, kb_id, session_id):
+        return None
+
+    monkeypatch.setattr(
+        query_service.conversation_repo, "ensure_session", fake_ensure
+    )
+    with pytest.raises(NotFoundError):
+        await query_service.build_context(
+            FakePool(), tenant_id="t", user_id="u", kb_id="k", session_id="ghost"
+        )
 
 
 # ---------- quota_service：不限额短路 ----------

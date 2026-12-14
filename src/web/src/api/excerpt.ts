@@ -7,6 +7,8 @@ export interface ExcerptItem {
   id: string
   title: string
   source_session_id: string | null
+  /** 来源会话标题（MVP3 D5）：会话已删除 → null → 显示"来源会话已删除" */
+  source_session_title: string | null
   content_chars: number
   created_at: string
   updated_at: string

@@ -13,13 +13,13 @@
 from __future__ import annotations
 
 import asyncio
-import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
 from lightrag import LightRAG
 from lightrag.base import QueryParam
 
+from app.errors import NotFoundError
 from app.logging import get_logger
 from app.rag_registry import RagRegistry
 from app.repos import conversation_repo
@@ -114,18 +114,24 @@ async def build_context(
     pool,
     *,
     tenant_id: str,
+    user_id: str,
     kb_id: str,
     session_id: str | None,
     history_turns: int = DEFAULT_HISTORY_TURNS,
 ) -> QueryContext:
-    """确定会话标识并取历史。session_id 缺省时生成新会话。
+    """确定会话并取历史（MVP3 会话实体化）。
 
-    history_turns 参数化注入轮数（0 = 无记忆单轮问答）；默认 5 轮与
-    MVP1 固定注入 10 条完全一致，缺省行为零漂移。
+    session_id 缺省 → 登记新会话行（第一次提问即建会话）；已给 id 时校验
+    归属本人，非本人/不存在返回 None → NotFoundError（404，不再悄悄接受
+    任意串）。history_turns 参数化注入轮数（0 = 无记忆单轮问答）。
     """
-    sid = (session_id or "").strip() or uuid.uuid4().hex
+    sid = await conversation_repo.ensure_session(
+        pool, tenant_id=tenant_id, user_id=user_id, kb_id=kb_id, session_id=session_id
+    )
+    if sid is None:
+        raise NotFoundError("会话不存在")
     rows = await conversation_repo.list_recent(
-        pool, tenant_id=tenant_id, kb_id=kb_id, session_id=sid, limit=history_turns * 2
+        pool, conversation_id=sid, limit=history_turns * 2
     )
     history = [{"role": r["role"], "content": r["content"]} for r in rows]
     return QueryContext(session_id=sid, history=history)
@@ -136,15 +142,14 @@ async def stream_answer(
     rag: LightRAG,
     workspace: str,
     query: str,
-    history: list[dict],
-    opts: QueryOptions | None = None,
+    param: QueryParam,
 ) -> AsyncIterator[str]:
-    """引擎流式检索。生成器生命周期内持有 busy（关闭即释放）。
+    """引擎流式检索（param 由调用方构建——两段式时第二段带预置关键词）。
+    生成器生命周期内持有 busy（关闭即释放）。
 
     引擎按返回类型区分：正常流式返回 async generator；但 query 缓存命中、
     或无上下文可构建时直接返回 str——必须兼容两种形态。
     """
-    param = build_query_param(opts, history)
     async with registry.busy(workspace):
         result = await rag.aquery(query, param=param)
         if isinstance(result, str):
@@ -158,18 +163,115 @@ async def stream_answer(
             yield token
 
 
+# ---------- 溯源材料（MVP3 功能三：两段式，第二段预置关键词零额外抽取） ----------
+
+_SNIPPET_MAX = 600  # citations.chunk.snippet 上限
+_CIT_DESC_MAX = 400  # citations 实体/关系描述上限
+
+
+def _trim(text, limit: int) -> str:
+    return str(text or "")[:limit]
+
+
+def build_citations(raw: dict) -> dict | None:
+    """引擎 aquery_data 返回 → citations 契约结构。无任何材料返回 None。
+
+    引擎 1.5.8 返回 {status, data:{entities,relationships,chunks}, metadata}；
+    chunks 无独立标题字段（headings 在本引擎不可得，契约只保 file_path+snippet）。
+    """
+    data = (raw or {}).get("data") or {}
+    chunks = data.get("chunks") or []
+    entities = data.get("entities") or []
+    relationships = data.get("relationships") or []
+    if not (chunks or entities or relationships):
+        return None
+
+    def f(obj, key, default=None):
+        if isinstance(obj, dict):
+            return obj.get(key, default)
+        return getattr(obj, key, default)
+
+    return {
+        "chunks": [
+            {
+                "chunk_id": f(c, "chunk_id") or "",
+                "file_path": f(c, "file_path") or "",
+                "snippet": _trim(f(c, "content"), _SNIPPET_MAX),
+            }
+            for c in chunks
+        ],
+        "entities": [
+            {
+                "entity_name": f(e, "entity_name") or "",
+                "entity_type": f(e, "entity_type") or "unknown",
+                "description": _trim(f(e, "description"), _CIT_DESC_MAX),
+                "source_id": f(e, "source_id") or "",
+            }
+            for e in entities
+        ],
+        "relationships": [
+            {
+                "src": f(r, "src_id") or "",
+                "tgt": f(r, "tgt_id") or "",
+                "keywords": f(r, "keywords") or "",
+                "description": _trim(f(r, "description"), _CIT_DESC_MAX),
+                "source_id": f(r, "source_id") or "",
+            }
+            for r in relationships
+        ],
+    }
+
+
+async def retrieve_citations(
+    registry: RagRegistry,
+    rag: LightRAG,
+    workspace: str,
+    query: str,
+    history: list[dict],
+    opts: QueryOptions | None = None,
+) -> tuple[dict | None, QueryParam]:
+    """两段式第一段：只检索不生成（aquery_data）。
+
+    返回 (citations, 预置了关键词的 param)：第二段用该 param 生成即可跳过
+    关键词抽取——两段共一次 LLM 抽取，零额外成本（集成测试断言此预置）。
+    bypass（直答）无检索过程：返回 (None, 原样 param)。
+    检索失败按业务决定不阻断回答：返回 (None, 原样 param)，第二段自己抽取。
+    """
+    param = build_query_param(opts, history)
+    if param.mode == "bypass":
+        return None, param
+    try:
+        async with registry.busy(workspace):
+            raw = await rag.aquery_data(query, param=param)
+        citations = build_citations(raw if isinstance(raw, dict) else {})
+        if citations is None:
+            return None, param
+        # 关键词预置：aquery_data 的 metadata 带本次抽取结果，回填 param
+        keywords = ((raw.get("metadata") or {}).get("keywords")) or {}
+        hl = keywords.get("high_level") or []
+        ll = keywords.get("low_level") or []
+        if hl or ll:
+            param.hl_keywords = list(hl)
+            param.ll_keywords = list(ll)
+        return citations, param
+    except Exception:
+        logger.exception("溯源材料检索失败，回答不带 citations", extra={"workspace": workspace})
+        return None, param
+
+
 async def save_message(
     pool,
     *,
-    tenant_id: str,
-    kb_id: str,
-    session_id: str,
+    conversation_id: str,
     role: str,
     content: str,
+    citations: dict | None = None,
 ) -> None:
     """单条消息落库。用户消息在开流前调（问过什么即成事实）；
-    assistant 回复在流结束时调（断开时由路由存已产出部分）。"""
+    assistant 回复在流结束时调（断开时由路由存已产出部分），citations
+    与正文同一次保存。服务层仅透传——签名与 conversation_repo.save_message
+    同步改（踩坑位）。"""
     await conversation_repo.save_message(
-        pool, tenant_id=tenant_id, kb_id=kb_id, session_id=session_id,
-        role=role, content=content,
+        pool, conversation_id=conversation_id, role=role, content=content,
+        citations=citations,
     )
