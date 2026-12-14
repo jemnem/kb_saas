@@ -13,7 +13,6 @@
 
 from __future__ import annotations
 
-import re
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Request, Response, status
@@ -35,8 +34,6 @@ from app.services import email_code_service
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
-
-_USERNAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
 
 
 # ---------- 请求/响应模型（边界校验只在这里做） ----------
@@ -111,10 +108,16 @@ class RefreshedOut(BaseModel):
 
 
 def _client_ip(request: Request) -> str:
-    """取发码请求来源 IP：反代场景取 X-Forwarded-For 首跳，否则直连地址。"""
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    """取发码请求来源 IP。
+
+    X-Forwarded-For 仅在 prod（部署于可信反代之后）信任——直连场景下该头
+    可被客户端任意伪造，轮换伪造 IP 即绕过发码限频；dev 直连一律用真实
+    连接地址。
+    """
+    if settings.app_env == "prod":
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
     return request.client.host if request.client else "unknown"
 
 
