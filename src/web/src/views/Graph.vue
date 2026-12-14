@@ -714,13 +714,13 @@ function syncStats(data: GraphData | undefined, isOverview = false) {
   }
 }
 
-/** 层级筛选（走查增强 #2 升级）：以展开原点为根，对画布现有节点/边做无向 BFS，
- *  距离 > expandDepth 的节点隐藏（含关联边），≤ expandDepth 的恢复显示。
- *  尚未发生展开（无原点）时不动任何节点——总览基线不受影响。 */
+/** 层级筛选（走查增强 #2 升级 + 含目标语义）：以展开原点为根，对画布现有节点/边
+ *  做无向 BFS，距离（跳数）> N-1 的节点隐藏（含关联边），其余恢复显示。
+ *  N=1 时只留目标本身。尚未发生展开（无原点）时不动任何节点——总览基线不受影响。 */
 function applyDepthFilter() {
   depthHidden.clear()
   if (originId && byId.has(originId)) {
-    const depth = expandDepth.value
+    const depth = expandDepth.value - 1
     const adj = new Map<string, string[]>()
     for (const e of edges) {
       let a = adj.get(e.src)
@@ -945,10 +945,23 @@ function clearSelection() {
 // ---------- 展开邻居 / 搜索定位 ----------
 
 /** 展开层级（走查增强 #2：热点实体可控连接长度，默认 3 层，工具栏可调 1/2/3）。
- *  每次展开另有接口节点数上限（EXPAND_LIMIT）与画布 300 上限双重收敛。
- *  层级同时是画面筛选器：变更时以原点为根 BFS 重算可见范围。 */
+ *  **含目标计数**（2026-12-14 定稿）：N 层 = 目标实体 + N-1 跳邻居；
+ *  1 层 = 只看目标本身。引擎接口按跳数取（最小 1），故请求跳数 = max(1, N-1)，
+ *  N=1 时拿到结果后再剥掉邻居（stripToHops）。
+ *  层级同时是画面筛选器：变更时以原点为根 BFS 重算可见范围。
+ *  每次展开另有接口节点数上限（EXPAND_LIMIT）、每邻居后代配额（后端分流）
+ *  与画布 300 上限多重收敛。 */
 const expandDepth = ref<1 | 2 | 3>(3)
 const EXPAND_LIMIT = 120
+
+/** 请求跳数：N 层含目标 → N-1 跳，引擎最小 1 */
+const expandHops = computed<1 | 2 | 3>(() => Math.max(1, expandDepth.value - 1) as 1 | 2 | 3)
+
+/** 把接口返回裁到「含目标 N 层」口径（仅 N=1 实际生效——引擎按跳数返回，N≥2 时已满足） */
+function stripToHops(data: GraphData, label: string): GraphData {
+  if (expandDepth.value - 1 >= 1) return data
+  return { ...data, nodes: data.nodes.filter((n) => n.id === label), edges: [] }
+}
 
 watch(expandDepth, (d) => {
   if (!originId) return // 尚未展开过：总览基线不受层级影响
@@ -971,7 +984,7 @@ async function expandFromNode(n: CanvasNode) {
   }
   let data: GraphData
   try {
-    data = await graphApi.expand(kbId, n.id, expandDepth.value, EXPAND_LIMIT)
+    data = stripToHops(await graphApi.expand(kbId, n.id, expandHops.value, EXPAND_LIMIT), n.id)
   } catch (err) {
     toast(friendlyMessage(err), 'err')
     return
@@ -990,35 +1003,56 @@ function updateShownCountAndTotal(): number {
   return shownCount.value
 }
 
-/** 搜索结果 / ?focus= 定位：expand 一层邻居 → 居中 + 脉冲高亮 */
-async function locateEntity(label: string) {
-  if (nodes.length >= MAX_NODES) {
+/** 搜索结果 / ?focus= 定位：expand 按当前层数取子图 → 居中 + 脉冲高亮。
+ *  isolated=true（溯源跳转，2026-12-14 定稿）：**替换**画布——清掉总览残留，
+ *  只展示目标实体 + 当前层数内的关联实体，不带任何总览节点。 */
+async function locateEntity(label: string, isolated = false) {
+  if (!isolated && nodes.length >= MAX_NODES) {
     toast(`画布节点已达 ${MAX_NODES} 上限，请缩小范围`, 'warn')
     return
   }
   const before = byId.has(label)
   let data: GraphData
   try {
-    data = await graphApi.expand(kbId, label, expandDepth.value, EXPAND_LIMIT)
+    data = stripToHops(await graphApi.expand(kbId, label, expandHops.value, EXPAND_LIMIT), label)
   } catch (err) {
     toast(friendlyMessage(err), 'err')
     return
   }
-  mergeGraph(data, null)
+  if (isolated) {
+    nodes.length = 0
+    byId.clear()
+    edges.length = 0
+    edgeKeys.clear()
+    hidden.clear()
+    originId = null
+    depthHidden.clear()
+    sel = null
+    neighbors = new Set<string>()
+    panel.value = null
+  }
+  mergeGraph(data, null, isolated)
+  if (isolated) {
+    precomputeLayout()
+    alpha = 0
+    fitView(true)
+    brainDirty = true
+  }
   const node = byId.get(label)
   if (!node) {
     if (!before) toast('未找到实体', 'warn')
     else selectNode(label, { focus: true, pulse: true })
     return
   }
-  // 定位成功即成为新的展开原点：以它为根按当前层级重筛画面
+  // 定位成功即成为新的展开原点：以它为根按当前层数重筛画面
   originId = label
   applyDepthFilter()
+  syncStats(data)
   selectNode(label, { focus: true, pulse: true })
   if (!before) toast(`已定位「${label}」：画面 ${shownCount.value} 个实体`)
 }
 
-/** ?focus= 溯源入口：先 search 把关键词解析成实际实体名（找不到提示并保持总览），再展开定位 */
+/** ?focus= 溯源入口：先 search 把关键词解析成实际实体名（找不到提示），再隔离定位 */
 async function focusFromRoute() {
   const q = focusLabel.value
   try {
@@ -1027,9 +1061,9 @@ async function focusFromRoute() {
     const target = labels.find((l) => l === q) ?? labels[0]
     if (!target) {
       toast('未找到实体', 'warn')
-      return // 总览保持展示
+      return
     }
-    await locateEntity(target)
+    await locateEntity(target, true)
   } catch (err) {
     toast(friendlyMessage(err), 'err')
   }
@@ -1598,6 +1632,12 @@ async function loadOverview() {
       return
     }
     emptyState.value = false
+    // 溯源跳转直达：跳过总览渲染（隔离定位会替换画布，无需先画 50 节点再清掉）
+    if (focusLabel.value) {
+      loading.value = false
+      void focusFromRoute()
+      return
+    }
     nodes.length = 0
     byId.clear()
     edges.length = 0
@@ -1612,7 +1652,6 @@ async function loadOverview() {
     precomputeLayout()
     alpha = 0 // 预计算已收敛，保持静止
     fitView(true)
-    if (focusLabel.value) void focusFromRoute()
   } catch (err) {
     loading.value = false
     errorMsg.value = friendlyMessage(err)

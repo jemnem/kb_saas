@@ -18,11 +18,17 @@
 
 from __future__ import annotations
 
+from collections import deque
 from typing import Any
 
 from lightrag import LightRAG
 
 _GRAPH_NAMESPACE = "chunk_entity_relation"
+
+# 走查反馈（2026-12-14）：展开 2 层以上时，每个一跳邻居最多贡献多少个后代节点。
+# 目的：热点邻居（如挂 100 个子节点的大枢纽）不得吃光全局配额，把位置留给
+# 信息量更均匀的其他分支；枢纽本身总是保留，用户想深入再点它（渐进披露）。
+_NEIGHBOR_QUOTA = 8
 
 
 def _field(obj: Any, key: str, default: Any = None) -> Any:
@@ -131,10 +137,61 @@ async def overview(rag: LightRAG, pool, workspace: str, limit: int) -> dict:
 
 
 async def expand(rag: LightRAG, pool, workspace: str, label: str, depth: int, limit: int) -> dict:
-    """展开某实体的邻居子图（种子 BFS，1~2 层）。实体名按原文精确匹配。"""
+    """展开某实体的邻居子图。
+
+    depth 为 BFS 跳数（前端「N 层」含目标计数，故跳数 = N-1，引擎最小 1）。
+    depth ≥ 2 时做**邻居配额分流**：按种子 BFS 归属每个一跳邻居的后代，
+    每个邻居最多保留 _NEIGHBOR_QUOTA 个（按真实关联度倒序），其余连同
+    其关联边丢弃并反映到 is_truncated——热点分支不挤占全局配额。
+    实体名按原文精确匹配。
+    """
     kg = await rag.get_knowledge_graph(label, max_depth=depth, max_nodes=limit)
     nodes = serialize_nodes(_field(kg, "nodes", []))
     edges = serialize_edges(_field(kg, "edges", []))
+
+    # 邻居配额分流（depth ≥ 2）：归属后代 → 每个一跳邻居限量保留
+    dropped = 0
+    if depth >= 2 and nodes:
+        seed = label
+        ids = {n["id"] for n in nodes}
+        if seed in ids:
+            adj: dict[str, list[tuple[str, float]]] = {}
+            for e in edges:
+                s, t = e["src"], e["tgt"]
+                if s in ids and t in ids:
+                    w = float(e.get("weight") or 0)
+                    adj.setdefault(s, []).append((t, w))
+                    adj.setdefault(t, []).append((s, w))
+            # BFS：记录每个节点的一跳祖先（via）与层数
+            via = {seed: None}
+            hop = {seed: 0}
+            order: list[str] = []
+            dq = deque([seed])
+            while dq:
+                cur = dq.popleft()
+                order.append(cur)
+                if hop[cur] >= depth:
+                    continue
+                for nxt, _w in sorted(adj.get(cur, []), key=lambda x: -x[1]):
+                    if nxt not in via:
+                        via[nxt] = nxt if hop[cur] == 0 else via[cur]  # 一跳邻居自成一分支
+                        hop[nxt] = hop[cur] + 1
+                        dq.append(nxt)
+            degrees = {n["id"]: n.get("degree") or 0 for n in nodes}
+            groups: dict[str, list[str]] = {}
+            for nid in order:
+                v = via.get(nid)
+                if v is not None:
+                    groups.setdefault(v, []).append(nid)
+            keep: set[str] = {seed}
+            for branch in groups.values():
+                branch.sort(key=lambda x: -degrees.get(x, 0))
+                keep.update(branch[:_NEIGHBOR_QUOTA])
+            dropped = len([n for n in via if n not in keep])
+            if dropped:
+                nodes = [n for n in nodes if n["id"] in keep]
+                edges = [e for e in edges if e["src"] in keep and e["tgt"] in keep]
+
     namespace = getattr(rag.chunk_entity_relation_graph, "namespace", _GRAPH_NAMESPACE)
     degrees = await _degree_map(pool, workspace, namespace, [n["id"] for n in nodes])
     for n in nodes:
@@ -145,7 +202,7 @@ async def expand(rag: LightRAG, pool, workspace: str, label: str, depth: int, li
         "edges": edges,
         "total_nodes": total_nodes,
         "total_edges": total_edges,
-        "is_truncated": bool(_field(kg, "is_truncated", False)),
+        "is_truncated": bool(_field(kg, "is_truncated", False)) or dropped > 0,
     }
 
 

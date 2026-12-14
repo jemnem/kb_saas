@@ -31,7 +31,7 @@ async def graph_overview(
 @router.get("/{kb_id}/graph/expand")
 async def graph_expand(
     label: str = Query(min_length=1, max_length=512, description="实体名（原文精确匹配）"),
-    depth: int = Query(default=1, ge=1, le=3, description="展开层数（走查增强：热点实体可控连接长度，最多 3 层）"),
+    depth: int = Query(default=1, ge=1, le=3, description="BFS 跳数；前端「N 层」含目标计数，跳数=N-1。depth≥2 时后端按每个一跳邻居 8 个后代配额分流"),
     limit: int = Query(default=100, ge=1, le=1000),
     scope: TenantScope = Depends(tenant_workspace),
     registry: RagRegistry = Depends(get_registry),
