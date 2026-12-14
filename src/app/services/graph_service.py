@@ -39,7 +39,7 @@ _CANDIDATE_POOL = 200
 
 # 按文档入口（2026-12-14 定稿）：doc 模式不走权重排序，直接 SQL 取该文档实体
 # （上限 200，不过引擎——wildcard 按度数取会漏低度数节点）；一跳邻居里不属于
-# 该文档的取度数前 60 个作为边界节点（boundary=true，前端暗态渲染）。
+# 该文档的取复合权重前 limit 个作为边界节点（boundary=true，前端暗态渲染）。
 _DOC_NODE_CAP = 200
 _BOUNDARY_CAP = 60
 
@@ -238,13 +238,13 @@ async def overview(
     **branch_weight 倒序 → chain_depth 倒序 → degree 倒序** 截取前 limit 个，
     边只保留两端都在保留集内的。
 
-    doc 模式（doc 参数给定）：不走权重排序，直接 SQL 按 file_path 精确匹配取
-    该文档实体（上限 _DOC_NODE_CAP，不过引擎），其全部关联边保留；一跳邻居里
-    不属于该文档的取度数前 _BOUNDARY_CAP 个作为边界节点（boundary=true）。
+    doc 模式（doc 参数给定）：SQL 按 file_path 精确匹配取该文档实体
+    （上限 _DOC_NODE_CAP，不过引擎），按同一复合权重排序取前 limit 个；
+    一跳邻居里不属于该文档的取复合权重前 limit 个作为边界节点（boundary=true）。
     """
     namespace = getattr(rag.chunk_entity_relation_graph, "namespace", _GRAPH_NAMESPACE)
     if doc:
-        nodes, edges = await _overview_by_doc(pool, workspace, namespace, doc)
+        nodes, edges = await _overview_by_doc(pool, workspace, namespace, doc, limit)
     else:
         nodes, edges = await _overview_by_weight(rag, pool, workspace, namespace, limit)
     total_nodes, total_edges = await count_totals(pool, workspace, namespace)
@@ -275,9 +275,11 @@ async def _overview_by_weight(
 
 
 async def _overview_by_doc(
-    pool, workspace: str, namespace: str, doc: str
+    pool, workspace: str, namespace: str, doc: str, limit: int
 ) -> tuple[list[dict], list[dict]]:
-    """文档入口模式总览：文档实体 + 度数前 60 的跨文档边界邻居 + 全部关联边。"""
+    """文档入口模式总览：文档实体按复合权重取前 limit 个 + 同量跨文档边界
+    邻居 + 保留集内的全部关联边（2026-12-14 定稿：文档模式同样出 Top N，
+    不整文档全量铺开）。"""
     rows = await pool.fetch(
         """
         SELECT id, properties FROM lightrag_graph_nodes
@@ -347,8 +349,12 @@ async def _overview_by_doc(
     all_nodes = doc_nodes + boundary_nodes
     stats = await _branch_stats(pool, workspace, namespace, [n["id"] for n in all_nodes])
     _attach_stats(all_nodes, degrees, stats)
-    doc_nodes.sort(key=lambda n: (-n["degree"], n["id"]))
-    boundary_nodes.sort(key=lambda n: (-n["degree"], n["id"]))
+    # 复合权重排序（与全库总览同口径）：branch_weight → chain_depth → degree
+    rank = lambda n: (-n["branch_weight"], -n["chain_depth"], -n["degree"], n["id"])
+    doc_nodes.sort(key=rank)
+    boundary_nodes.sort(key=rank)
+    doc_nodes = doc_nodes[:limit]
+    boundary_nodes = boundary_nodes[:limit]
     all_nodes = doc_nodes + boundary_nodes
     keep_ids = {n["id"] for n in all_nodes}
     return all_nodes, [e for e in edges if e["src"] in keep_ids and e["tgt"] in keep_ids]
