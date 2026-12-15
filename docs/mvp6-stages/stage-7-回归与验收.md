@@ -1,0 +1,128 @@
+# Stage 7 — 回归与验收：pytest 全量 + smoke + 公网 ax audit + CI 门禁 + 最终报告
+
+> 拆自《MVP6规划.md》§3 Stage 7 行。决策依据：§2（Ora 云端评分 `npx ax@0.20 audit` 需公网 URL，作为最终验收；基线预估 <40，以 Stage 7 首次云端扫描为准）、§4（验收四条标准：清单自检 / Agent 实用 / 评分 / 回归）。**验收标尺 = Ora 评分提升幅度**。
+
+## 目标
+
+1. pytest 全量回归（既有 + MVP6 新增）全绿；
+2. smoke 步骤（含 MVP6 新链路）全 PASS；
+3. 部署公网后 `npx ax@0.20 audit <url>` 复测，输出与基线的前后对比；
+4. CI 加 `--min-score` 门禁样例；
+5. 输出《MVP6最终报告.md》。
+
+## 前置知识
+
+- **现有测试矩阵**：`tests/unit/`（test_services、test_query_config、test_email_verification_repo）+ `tests/integration/`（test_flow、test_sessions、test_excerpts、test_doc_meta、test_email_register、test_password_reset、test_query_contract、test_citations、test_graph）+ 顶层 `check_*.py` 冒烟脚本；MVP5 收官基线 82 绿（MVP4 69 + 新增 13）；
+- **smoke 现状**：`scripts/smoke.sh` = 健康检查 + `tests/check_stage5_e2e.py` 端到端闭环（注册→建库→上传→轮询→SSE 提问→删文档→再问→删库）；MVP6 规划 §4 验收表要求"smoke 7 步 PASS"——本 stage 把 7 步定义固化（见下）；
+- **audit 工具**：`npx ax@0.20 audit <url>`（ora.ai 的 Agent Readiness 评分 CLI，四层模型 Discovery 20% / Access 30% / Usability 40% / Payments 10%）；本地无隧道工具，必须公网部署后执行；
+- **部署前置**：`SITE_PUBLIC_URL` 配真实域名（Stage 1）、CORS_ORIGINS 列真实前端域名（config 既有约束）、`APP_ENV=prod` 下 `/docs` 保留（D9）、prod 静态托管 + catch-all 白名单生效（Stage 1）。
+
+## 任务清单（checkbox）
+
+### pytest 全量回归
+- [ ] 全量跑测并记录数量（既有 unit + integration 全绿；预期含 MVP6 新增：test_discovery、test_rate_limit_headers、test_api_keys、test_mcp_server、test_query_job）；
+- [ ] 专项回归核对清单：429 头族不破限流语义（回滚计数）；JWT 与 PAT 并存不互扰；SSE 契约（事件序列）与 Web 前端走查一致；MCP tools/list 恰好 4 工具、无删除工具；静态发现层三文件 Content-Type 正确。
+
+### smoke 7 步（固化进 `scripts/smoke_mvp6.sh`，保留既有 smoke.sh 不回归）
+- [ ] **步骤 1** `GET /health` → 200；
+- [ ] **步骤 2** 静态发现层：`/llms.txt`、`/robots.txt`、`/sitemap.xml`、`/docs`、`/openapi.json` 全 200 且 Content-Type 正确；未知路径 404（假 200 复查）；
+- [ ] **步骤 3** REST 闭环（复用 check_stage5_e2e.py）：注册/登录 → 建库 → 上传 → 轮询就绪；
+- [ ] **步骤 4** SSE 问答：提问 → 回答含引用 → 会话历史完整；
+- [ ] **步骤 5** PAT 链路：创建只读 Key → `curl -H "Authorization: Bearer kb_..."` 列库/查询 200 → 只读调写端点 403 INSUFFICIENT_SCOPE → 吊销后 401；
+- [ ] **步骤 6** MCP 链路：`POST /mcp` 握手 initialize → tools/list = 4 工具 → 读写 PAT 调 kb_query 成功返回带引用答案；
+- [ ] **步骤 7** 异步 job：`POST /kb/{id}/query/job` → 202 → 轮询至 completed → answer 完整 → 清理资源（删文档/删库）；
+- [ ] 每步失败即退出非零（沿用 smoke.sh 的 `set -euo pipefail` 惯例）。
+
+### 公网 ax audit
+- [ ] 部署公网（域名 + HTTPS），确认 `SITE_PUBLIC_URL`、CORS、`APP_ENV=prod` 就绪；
+- [ ] `npx ax@0.20 audit <公网URL>` 首扫记录为**基线**（预估 <40——若历史上有公网部署记录可用其历史扫描为对比基线，否则以首扫为准）；
+- [ ] 输出前后对比表：四层逐项分数 + 总分（模板见最终报告）；
+- [ ] 对未达标项（尤其 Usability 层 Agent 实用项）逐条回溯到 stage 文档的验收标准，能修即修、修不了的进 Backlog。
+
+### CI 门禁样例
+- [ ] 提供 GitHub Actions 门禁样例（写入最终报告 + `.github/workflows/agent-readiness.yml`，若仓库未启用 CI 则仅落样例文件并注明）：
+```yaml
+name: agent-readiness
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 1"   # 每周一 03:00 UTC
+jobs:
+  ax-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ora agent-readiness audit
+        env:
+          AUDIT_URL: ${{ secrets.AUDIT_URL }}
+        run: npx ax@0.20 audit "$AUDIT_URL" --min-score "${{ vars.AX_MIN_SCORE || 40 }}"
+```
+（`--min-score` 值进 repo variable `AX_MIN_SCORE`，随评分提升调高；exit code 非零即门禁失败。）
+
+### 最终报告
+- [ ] 按《MVP6最终报告.md》模板成稿（模板见下）；
+- [ ] 同步更新：各 stage 文档的「实现记录」回填；`docs/待解决问题.md` 相关条目（§2.1 已在 Stage 6 关闭）核对；
+- [ ] 整体 code review（执行规则：整体完成后统一 review + 最终报告，不分阶段审核）；每个 Stage 已各自单独 commit（执行规则核对）。
+
+## 涉及文件
+
+| 文件 | 动作 |
+|---|---|
+| `scripts/smoke_mvp6.sh` | 新建（7 步） |
+| `.github/workflows/agent-readiness.yml` | 新建（门禁样例；无 CI 则样例随报告交付） |
+| `docs/mvp6-stages/MVP6最终报告.md` | 新建 |
+| 各 stage 文档「实现记录」 | 回填 |
+
+## 接口 / 行为契约
+
+### 验收标准（= 规划 §4 四条，逐条对应执行动作）
+| # | 规划验收项 | 本 stage 执行动作 |
+|---|---|---|
+| 1 | 《agent-readiness-guide》§三 自检清单全过 | smoke 第 2 步 + audit Discovery/Access 层分数 |
+| 2 | PAT + curl 完成"建库→传文档→查询"全链路；Claude Desktop 挂载 MCP 调 kb_query | smoke 第 5/6 步 + 真实 Claude Desktop 挂载实测记录 |
+| 3 | 公网 ax audit 评分较基线量化提升 | 首扫基线 vs 复扫对比表 |
+| 4 | pytest 全量绿、smoke 7 步 PASS、前端走查不回归 | pytest 记录 + smoke_mvp6.sh 输出 + 浏览器走查清单 |
+
+### 最终报告模板（docs/mvp6-stages/MVP6最终报告.md）
+```markdown
+# MVP6 最终报告 — Agent Readiness 改造
+> 日期 / 分支 / pytest 数量 / smoke 结果一览
+## 1. 决策对照（D1~D10 逐条：决策内容 → 落地位置 → 与规划偏差）
+## 2. 各 Stage 实现摘要（Stage 0~7 各一段 + 关键文件）
+## 3. 测试清单（pytest 明细：既有 N + 新增 M；smoke 7 步输出）
+## 4. Ora ax audit 前后对比（四层分数表 + 总分 + 基线日期/URL）
+## 5. Agent 实用走查记录（PAT curl 全链路 / Claude Desktop MCP 挂载）
+## 6. 遗留与 Backlog（未达标项 + 待解决问题.md 同步记录 + registry 注册评估）
+```
+
+## 测试计划
+
+即任务清单本身——本 stage 是"测试与验收"的执行 stage：
+1. `pytest`（conda env kb-saas，项目根）全量，记录 `N passed`；
+2. `./scripts/dev.sh` 起服务 → `bash scripts/smoke_mvp6.sh http://localhost:8010` 7 步 PASS；
+3. 部署公网 → `npx ax@0.20 audit <url>` 两次扫描间隔（修复回补后复扫）取终值；
+4. 浏览器走查：登录 → 开发者页（Key 生成/吊销/MCP 片段）→ 问答 → 图谱 → 摘录收藏，确认既有功能无回归；
+5. Claude Desktop 真机挂载：粘贴开发者页配置片段 → tools 出现 4 项 → kb_query 实答。
+
+## 验收标准
+
+- pytest 全量绿（数量 ≥ MVP5 收官 82 + MVP6 新增），无 skip 堆积；
+- smoke_mvp6.sh 7 步 PASS（本地 + 公网各一轮）；
+- `ax audit` 有可引用的前后对比表（总分与四层逐项）；
+- CI 门禁样例可用（手动 workflow_dispatch 触发一次成功，或样例随报告交付并注明）；
+- 《MVP6最终报告.md》成稿，决策对照无缺项（D1~D10 全覆盖）。
+
+## 踩坑预留
+
+- **先修后扫**：audit 首扫暴露的问题直接修（回溯对应 stage 文档的验收标准），不要在报告里解释缺陷——验收标尺是分数提升，不是缺陷清单长度；
+- audit 扫的是公网 URL：**确认扫的是 prod 形态**（静态托管 + /docs 恢复 + JSON-LD 已注入），扫到 dev/localhost 形态的分数无意义；
+- `--min-score` 初值别贪高：首次门禁 = 基线分数 + 安全余量（如基线 38 → 门禁 40），逐步上调；初值过高会让 CI 永远红、形同虚设；
+- smoke 第 6 步 MCP 握手对 mcp SDK 客户端版本敏感：CI/脚本里固定 SDK 版本（与 requirements.lock.txt 一致）；
+- 公网部署后 `/robots.txt` 的 Disallow 别误伤站点根（阶段 1 契约复查），否则 audit 的 Discovery 层可能被 robots 屏蔽直接失分；
+- Claude Desktop 挂载实测需要真实公网 https（桌面端不连 http://localhost 的 server URL 时用隧道或公网部署——规划 §2 已注明本地无隧道工具，此项排在部署后）；
+- 最终报告的"决策对照"以《MVP6规划.md》§6 原文为准逐条核对，**不得发明新决策**——实现中的偏离若构成事实决策，写进报告遗留节并提请用户确认，而不是悄悄改规划；
+- 各 stage「实现记录」在报告成稿前逐个回填，报告引用其结论而非重复细节。
+
+## 实现记录
+
+（空——执行本 stage 后回填：pytest 最终数量、smoke 输出、audit 基线/终值、CI 首跑结果、报告链接）
