@@ -4,7 +4,6 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { useUiStore } from '../stores/ui'
-import { apiBaseUrl } from '../api/client'
 import { kbApi } from '../api/kb'
 import { toast } from '../utils/toast'
 import AppDialog from './AppDialog.vue'
@@ -121,7 +120,6 @@ function doLogout() {
       <div class="topbar">
         <div class="crumb">{{ crumb }}</div>
         <div class="topbar-right">
-          <span class="env-chip">API · {{ apiBaseUrl }}</span>
           <span class="avatar" :title="auth.user?.username" @click="logoutOpen = true">{{ initial }}</span>
         </div>
       </div>

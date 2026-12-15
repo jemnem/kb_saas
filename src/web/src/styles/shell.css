@@ -141,16 +141,6 @@
   cursor: pointer;
 }
 
-.env-chip {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--muted);
-  border: 1px solid var(--border);
-  padding: 2px 8px;
-  border-radius: 4px;
-  background: var(--paper);
-}
-
 .content {
   flex: 1;
   overflow: auto;
