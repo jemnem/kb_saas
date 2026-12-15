@@ -93,4 +93,35 @@
 
 ## 实现记录
 
-（空——执行本 stage 后回填：宿主 API 实测签名、聚合 helper 最终形态、模拟宿主走查输出）
+（2026-12-15 Stage 5 执行后回填）
+
+### 注册 API 形态
+
+- 探测：`'modelContext' in document` 为假 → 一条 `console.debug` 后静默 return（无请求、无 UI 变化）；支持但注册 API 不可识别时同样 debug 跳过；
+- 注册优先级（容错链，全部 try/catch）：`registerContext({ tools })` → 失败/不存在时逐工具 `registerTool(tool)` / `addTool(tool)`；`dispose` 未调用（宿主无此约定，页面生命周期即注册生命周期）；
+- 工具对象：`{ name, description, inputSchema, annotations: { readOnlyHint: true }, execute(args) => Promise<string> }`；`execute` 以 Agent 可读文本返回一切结果（含错误），不向宿主抛未捕获异常；
+- 幂等：模块级 `registered` flag，重复调用 `initWebMCP()` 零副作用（实测 ×5 调用 registerContext 恒 1 次）；
+- 类型：`document.modelContext` 用局部 `interface ModelContextHost / ModelContextTool` 声明（不改全局 Document 类型）；工具数组导出为 `webMcpTools` 供静态契约检查。
+
+### 聚合 helper 形态
+
+- 复用 `chatApi.stream()`（不改其行为），`aggregateAnswer(kbId, query)` 内聚：`onToken` 拼正文、`onCitations` 收集 `chunks[].file_path`（去重保序）、`onDone` 置收尾标记、`onError` 存流中错误文案；`ReadableStream` 行缓冲（空行分块 + 半块留待拼接）由 chat.ts 既有逻辑承担，citations 事件不丢；
+- 请求参数显式 `{ mode: 'mix' }`（与后端缺省一致），锁死"检索+回答"语义避免直答无引用；`sessionId` 传 null（每次工具调用独立会话，不带多轮上下文）；
+- `composeAnswer(result, kind)`：search_kb = 正文截断 600 字摘要 + 引用清单（引导调 query_kb 看全文）；query_kb = 完整正文 + 引用；均含"共 N 条引用"计数（无 citations 事件即"共 0 条引用"，提示可能为直答/缓存命中）；`!finished` 或流中 error → 追加"回答生成中断"说明并保留已聚合部分；
+- 错误转换 `errorText()`：401/UNAUTHORIZED → "登录已过期，请在页面重新登录…"；429/RATE_LIMITED → 转述 RATE_LIMITED + 等待提示；其余透传后端 message + code；全部作为工具结果文本返回。
+
+### 契约静态检查（node 一次性脚本，/tmp/webmcp-check/check.mjs，不入仓库）
+
+- 方法：vite 8 无 esbuild，用仓库自带 rolldown 把真实 `webmcp.ts` 打包（api/stores 桩化、errors 用同构桩共享 ApiError 实例），node 内动态 import 双实例（?case=degraded / ?case=supported）断言 54 项全过：三工具名集合恰 3 个且无写/删除语义名（D6）、readOnlyHint 全 true、description ≥20 且含 list_knowledge_bases 引导、schema type/properties/required/属性 type 齐全可 JSON 序列化、降级仅一条 debug、幂等、handler 冒烟（未登录文本 / 多库引导 / 唯一库自动取用 + 聚合 / 引用去重计数 / search 摘要 vs query 全文 / 中断与流中 error 保留已聚合部分 / 429 / 401 / 未知错误）。
+
+### 模拟宿主走查
+
+- 已执行：本机 8000/5173 被占用 → 后端起 8001（`CORS_ORIGINS=http://localhost:5173,http://localhost:5174`）+ vite dev 起 5174（`VITE_API_BASE_URL=http://localhost:8001 --bypass-lock`，vite 8 单实例锁需该旗标）；`curl /src/webmcp.ts` 经 vite 返回 200 且转换产物含全部关键符号；CORS 预检（Origin 5174 → 8001 OPTIONS /kb）200 且 `Access-Control-Allow-Origin: http://localhost:5174`；未登录真实后端 `GET /kb` 返回 401（与 handler 401 分支吻合）；测后进程已 kill，端口已释放；
+- **留给主窗口补做**（浏览器 MCP SSRF 守卫拦截 localhost/private 网段，需以 `OBSCURA_ALLOW_PRIVATE_NETWORK=1` 重启 Obscura 后执行）：真实浏览器注入 `document.modelContext` mock（registerContext 捕获工具列表，测毕 delete 清理）→ 刷新/re-import `/src/webmcp.ts?v=1` 调 `initWebMCP()` → 断言 3 工具注册 → 登录态下 `list_knowledge_bases` 返回真实库列表、`query_kb` 返回聚合全文 + 引用计数 → 路由切换（chat ↔ graph ↔ 首页）幂等回归。登录态账号需页面已有登录或真实注册（验证码走真实邮件通道，本次未创建账号）。
+
+### 偏差点
+
+- `list_knowledge_bases` 的"文档数"契约：kb 列表接口无文档数字段，handler 对每个库并行调 `documentsApi.list`（只读 GET）补齐，取数失败降级显示"未知"不阻断列表——超出蓝本"只复用 kb.ts"字面范围，属只读复用 documents.ts，未改任何共享层；
+- 429 的 `retry_after` 未透传：后端 retry_after 只在响应头（Retry-After），前端 `ApiError` 不解析响应头，故只转述 RATE_LIMITED 语义 + 通用等待提示（与蓝本"若已解析则透传"的条件一致——未解析则不透传）；
+- search_kb 的"回答摘要"实现为纯前端正文截断（600 字 + 引导调 query_kb），无独立检索摘要接口；
+- vite 8.4.2 环境差异：无 esbuild（改用 rolldown 打包做静态检查）、多 dev 实例需 `--bypass-lock`，均为环境事实而非代码偏差。
