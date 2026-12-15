@@ -1,5 +1,6 @@
-/* 开发者控制台（MVP6 Stage 3）——与原型 docs/prototypes/mvp6-prototype.html 的
-   dev-card / key-plain 系列样式 1:1 对应；表格与表单样式自足（scoped 不跨页继承） */
+/* 开发者控制台（MVP6 Stage 3）——2026-12-15 UI/UX 重构：复制收敛为 CopyIcon
+   行内图标、次级信息折叠进「接入说明」、权限与状态列合并；表格与表单样式自足
+   （scoped 不跨页继承） */
 
 .page-head {
   display: flex;
@@ -124,14 +125,17 @@ tbody tr:hover td {
   color: #2d5b9e;
 }
 
-.tag-warn {
-  background: var(--warn-soft);
-  color: var(--warn);
-}
-
 .tag-danger {
   background: var(--danger-soft);
   color: var(--danger);
+}
+
+/* 权限 + 吊销状态合并列：两个标签并排 */
+.tag-stack {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .row-actions {
@@ -139,18 +143,38 @@ tbody tr:hover td {
   justify-content: flex-end;
 }
 
-.link-btn {
-  color: var(--danger);
-  font-size: 12px;
-  padding: 3px 6px;
-  border-radius: 4px;
+/* 行内图标按钮（吊销等）：与 CopyIcon 同规格的 28px 命中区 */
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
   border: none;
   background: none;
+  border-radius: 6px;
   cursor: pointer;
-  font-family: inherit;
+  color: var(--muted);
+  transition:
+    color 0.12s,
+    background 0.12s;
 }
 
-.link-btn:hover {
+.icon-btn:hover {
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.icon-btn:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
+}
+
+.icon-btn.danger {
+  color: var(--danger);
+}
+
+.icon-btn.danger:hover {
   background: var(--danger-soft);
 }
 
@@ -294,6 +318,21 @@ tbody tr:hover td {
   overflow-x: auto;
 }
 
+/* 片段复制图标浮层：贴在深色代码块右上角，颜色经 CSS 变量适配深底 */
+.dev-snippet-wrap {
+  position: relative;
+}
+
+.dev-snippet-copy {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  --copy-color: #8fae9c;
+  --copy-hover: #fff;
+  --copy-hover-bg: rgba(255, 255, 255, 0.14);
+  --copy-ok: #7dffbe;
+}
+
 .dev-snippet .ph {
   color: #f0c869;
 }
@@ -313,11 +352,48 @@ tbody tr:hover td {
   align-self: flex-start;
 }
 
-.dev-status-line {
-  font-size: 12px;
-  color: var(--muted);
+/* 次级信息折叠区（传输协议 / 鉴权 / 占位符说明） */
+.dev-more {
   border-top: 1px dashed var(--border);
   padding-top: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.dev-more summary {
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+}
+
+.dev-more summary::-webkit-details-marker {
+  display: none;
+}
+
+.dev-more summary::before {
+  content: '▸';
+  font-size: 10px;
+  transition: transform 0.15s;
+}
+
+.dev-more[open] summary::before {
+  transform: rotate(90deg);
+}
+
+.dev-more summary:hover {
+  color: var(--ink);
+}
+
+.dev-more ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .dev-doc-row {
@@ -464,4 +540,35 @@ tbody tr:hover td {
 .danger-note {
   color: var(--danger);
   font-size: 12px;
+}
+
+/* ---------- 响应式（≤720px：页头纵排，代码行换行不截断） ---------- */
+
+@media (max-width: 720px) {
+  .page-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .page-head .btn {
+    justify-content: center;
+  }
+
+  .dev-card-head {
+    flex-wrap: wrap;
+  }
+
+  .dev-copy-line {
+    flex-wrap: wrap;
+  }
+
+  .dev-code {
+    min-width: 0;
+  }
+
+  .key-plain-foot {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
 }

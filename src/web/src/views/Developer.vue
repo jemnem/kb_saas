@@ -1,9 +1,14 @@
 <script setup lang="ts">
-/** 开发者控制台（MVP6 Stage 3）：API Keys 管理 + MCP 接入（D8）+ API 文档。
+/**
+ * 开发者控制台（MVP6 Stage 3）：API Keys 管理 + MCP 接入（D8）+ API 文档。
  *
  * 明文红线：plainKey / mcpFillKey 都是本组件局部 ref——成功弹窗关闭即销毁
  * plainKey（此后永不回显、不可再复制）；mcpFillKey 保留在片段填入态直到
  * 来源 Key 被吊销（吊销即回占位符）。两者均不进 Pinia / localStorage / URL。
+ *
+ * 2026-12-15 UI/UX 重构：复制操作全部收敛为 CopyIcon 行内图标（tooltip +
+ * 成功反馈）；传输协议、鉴权方式等次级信息折叠进「接入说明」；合并卡片内
+ * 重复文案（Streamable HTTP、粘贴指引各只说一次）；吊销改为图标交互。
  */
 import { computed, onMounted, ref } from 'vue'
 import { apiKeysApi, type ApiKeyItem, type ApiKeyScope } from '../api/apikeys'
@@ -11,6 +16,7 @@ import { apiBaseUrl } from '../api/client'
 import { friendlyMessage } from '../utils/errors'
 import { toast } from '../utils/toast'
 import AppDialog from '../components/AppDialog.vue'
+import CopyIcon from '../components/CopyIcon.vue'
 
 const MCP_URL = `${apiBaseUrl}/mcp`
 // 占位符：D8 —— 未填入态与吊销回退态都显示它，旧令牌绝不回显
@@ -94,14 +100,6 @@ function closeKeyDone() {
   toast('Key 已入列表；明文已销毁，此后不再展示')
 }
 
-async function copyPlainKey() {
-  if (!plainKey.value) {
-    toast('明文已销毁，无法再复制', 'warn')
-    return
-  }
-  await copyText(plainKey.value, '明文 Key 已复制')
-}
-
 function askRevoke(k: ApiKeyItem) {
   if (k.revoked_at) return
   revokeTarget.value = k
@@ -133,30 +131,8 @@ async function submitRevoke() {
 
 // ---------- MCP 片段（D8 两分支：占位态 ↔ 自动填入态） ----------
 
-const mcpSnippetParts = computed(() => {
-  const filled = mcpFillKey.value !== null
-  const token = 'Bearer ' + (filled ? (mcpFillKey.value as string) : KEY_PLACEHOLDER)
-  const text = JSON.stringify(
-    {
-      mcpServers: {
-        'kb-saas': {
-          type: 'http',
-          url: MCP_URL,
-          headers: { Authorization: token },
-        },
-      },
-    },
-    null,
-    2,
-  )
-  const idx = text.indexOf(token)
-  return { before: text.slice(0, idx), token, after: text.slice(idx + token.length), filled }
-})
-
-// ---------- 复制工具 ----------
-
 function buildSnippetText(token: string): string {
-  // 片段构造单一来源（mcpSnippetParts 亦由此派生），字段变更只改这一处
+  // 片段构造单一来源（展示切分与复制内容均由此派生），字段变更只改这一处
   return JSON.stringify(
     {
       mcpServers: {
@@ -168,47 +144,19 @@ function buildSnippetText(token: string): string {
   )
 }
 
-async function copyText(text: string, msg: string) {
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    try {
-      await navigator.clipboard.writeText(text)
-      toast(msg)
-      return
-    } catch {
-      // 权限拒绝/非安全上下文 → 走 fallback
-    }
-  }
-  fallbackCopy(text)
-  toast(msg)
-}
-
-function fallbackCopy(text: string) {
-  const ta = document.createElement('textarea')
-  ta.value = text
-  ta.style.position = 'fixed'
-  ta.style.opacity = '0'
-  document.body.appendChild(ta)
-  ta.select()
-  document.execCommand('copy')
-  document.body.removeChild(ta)
-}
-
-async function copyMcpUrl() {
-  await copyText(MCP_URL, 'Server URL 已复制')
-}
-
-async function copyMcpSnippet() {
+const mcpSnippetParts = computed(() => {
   const filled = mcpFillKey.value !== null
   const token = 'Bearer ' + (filled ? (mcpFillKey.value as string) : KEY_PLACEHOLDER)
-  await copyText(
-    buildSnippetText(token),
-    filled ? '配置片段已复制（含已填入的 Key）' : '配置片段已复制（含占位符，请替换）',
-  )
-}
-
-function copyDocPath(path: string) {
-  copyText(apiBaseUrl + path, `已复制 ${path} 完整地址`)
-}
+  const text = buildSnippetText(token)
+  const idx = text.indexOf(token)
+  return {
+    before: text.slice(0, idx),
+    token,
+    after: text.slice(idx + token.length),
+    filled,
+    text,
+  }
+})
 
 // ---------- 展示辅助 ----------
 
@@ -226,7 +174,7 @@ function scopeText(scope: string): string {
   <div class="page-head">
     <div>
       <h2>开发者</h2>
-      <div class="desc">面向 AI Agent 的接入凭据与文档：API Keys、MCP 接入、API 参考</div>
+      <div class="desc">让 AI Agent 凭 API Key 调用你的知识库</div>
     </div>
     <button class="btn btn-primary" @click="openCreate">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14" /></svg>
@@ -234,17 +182,16 @@ function scopeText(scope: string): string {
     </button>
   </div>
 
-  <!-- ① API Keys 管理 -->
+  <!-- ① API Keys 管理（权限与状态合并为一列） -->
   <div class="table-wrap">
     <table v-if="keys.length > 0">
       <thead>
         <tr>
-          <th style="width: 26%">名称</th>
-          <th style="width: 10%">权限</th>
-          <th style="width: 17%">创建时间</th>
-          <th style="width: 17%">最近使用</th>
-          <th style="width: 10%">状态</th>
-          <th style="width: 12%; text-align: right">操作</th>
+          <th style="width: 28%">名称</th>
+          <th style="width: 16%">权限 / 状态</th>
+          <th style="width: 18%">创建时间</th>
+          <th style="width: 18%">最近使用</th>
+          <th style="width: 20%"></th>
         </tr>
       </thead>
       <tbody>
@@ -257,17 +204,19 @@ function scopeText(scope: string): string {
             <div class="prefix-line">{{ k.prefix }}…</div>
           </td>
           <td>
-            <span class="tag" :class="k.scope === 'read_write' ? 'tag-success' : 'tag-info'">{{ scopeText(k.scope) }}</span>
+            <div class="tag-stack">
+              <span class="tag" :class="k.scope === 'read_write' ? 'tag-success' : 'tag-info'">{{ scopeText(k.scope) }}</span>
+              <span v-if="k.revoked_at" class="tag tag-danger">已吊销</span>
+            </div>
           </td>
           <td class="mono">{{ fmtTime(k.created_at) }}</td>
           <td class="mono">{{ k.last_used_at ? fmtTime(k.last_used_at) : '从未' }}</td>
           <td>
-            <span class="tag" :class="k.revoked_at ? 'tag-danger' : 'tag-success'">{{ k.revoked_at ? '已吊销' : '活跃' }}</span>
-          </td>
-          <td>
             <div class="row-actions">
               <span v-if="k.revoked_at" class="muted-dash">—</span>
-              <button v-else class="link-btn danger" @click="askRevoke(k)">吊销</button>
+              <button v-else class="icon-btn danger" title="吊销" aria-label="吊销" @click="askRevoke(k)">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9" /><path d="M5.7 5.7l12.6 12.6" /></svg>
+              </button>
             </div>
           </td>
         </tr>
@@ -293,38 +242,46 @@ function scopeText(scope: string): string {
     </div>
   </div>
   <div v-if="keys.length > 0" class="upload-hint">
-    提示：明文 Key 仅在生成成功那一刻展示一次，之后无法再查看；如怀疑泄漏，请立即吊销并重新生成。
+    明文 Key 仅在生成时展示一次，之后无法查看；怀疑泄漏请立即吊销并重新生成。
   </div>
 
-  <!-- ② MCP 接入 -->
+  <!-- ② MCP 接入（传输协议等次级信息折叠进「接入说明」） -->
   <div class="dev-card">
     <div class="dev-card-head">
       <div>
         <div class="dev-card-title">MCP 接入</div>
-        <div class="dev-card-desc">让 Claude Desktop / Cursor 等桌面 Agent 原生挂载你的知识库</div>
+        <div class="dev-card-desc">把配置片段粘进 Claude Desktop / Cursor，即可原生挂载你的知识库</div>
       </div>
-      <span class="tag tag-success">MCP 已上线</span>
     </div>
     <div class="dev-card-body">
-      <div class="dev-row-label">
-        <span>Server URL</span>
-        <span>传输：Streamable HTTP · stateless 模式</span>
-      </div>
+      <div class="dev-row-label"><span>Server URL</span></div>
       <div class="dev-copy-line">
         <code class="dev-code">{{ MCP_URL }}</code>
-        <button class="btn btn-sm btn-plain" @click="copyMcpUrl">一键复制</button>
+        <CopyIcon :text="MCP_URL" tip="复制 URL" msg="Server URL 已复制" />
       </div>
-      <div class="dev-row-label">
-        <span>配置片段（Claude Desktop / Cursor 格式）</span>
-        <button class="btn btn-sm btn-plain" @click="copyMcpSnippet">一键复制配置</button>
+      <div class="dev-row-label"><span>配置片段</span></div>
+      <div class="dev-snippet-wrap">
+        <pre class="dev-snippet">{{ mcpSnippetParts.before }}<span :class="mcpSnippetParts.filled ? 'filled' : 'ph'">{{ mcpSnippetParts.token }}</span>{{ mcpSnippetParts.after }}</pre>
+        <CopyIcon
+          class="dev-snippet-copy"
+          :text="mcpSnippetParts.text"
+          :tip="mcpSnippetParts.filled ? '复制片段（含 Key）' : '复制片段（含占位符）'"
+          :msg="mcpSnippetParts.filled ? '配置片段已复制（含已填入的 Key）' : '配置片段已复制（含占位符，请替换）'"
+        />
       </div>
-      <pre class="dev-snippet">{{ mcpSnippetParts.before }}<span :class="mcpSnippetParts.filled ? 'filled' : 'ph'">{{ mcpSnippetParts.token }}</span>{{ mcpSnippetParts.after }}</pre>
-      <div v-if="!mcpSnippetParts.filled" class="dev-guide">先在上方生成 API Key——生成成功后会自动填入片段，明文不再回显</div>
-      <div class="dev-status-line">MCP Server 已上线（Streamable HTTP · stateless）：把配置片段粘进 Claude Desktop / Cursor 即可挂载。</div>
+      <div v-if="!mcpSnippetParts.filled" class="dev-guide">生成 API Key 后会自动填入片段；明文不再回显</div>
+      <details class="dev-more">
+        <summary>接入说明</summary>
+        <ul>
+          <li>传输协议：Streamable HTTP（stateless 模式）</li>
+          <li>鉴权与 REST API 一致：请求头 <code class="dev-code-inline">Authorization: Bearer &lt;API Key&gt;</code>，权限跟随 Key 的 scope</li>
+          <li>片段未填入时含占位符，可手动替换为明文 Key</li>
+        </ul>
+      </details>
     </div>
   </div>
 
-  <!-- ③ API 文档链接 -->
+  <!-- ③ API 文档 -->
   <div class="dev-card">
     <div class="dev-card-head">
       <div>
@@ -341,7 +298,7 @@ function scopeText(scope: string): string {
           <div class="dev-doc-name"><code class="dev-code-inline">/docs</code> · Swagger UI</div>
           <div class="dev-doc-sub">浏览器内浏览全部接口</div>
         </div>
-        <button class="btn btn-sm btn-plain" @click="copyDocPath('/docs')">复制</button>
+        <CopyIcon :text="apiBaseUrl + '/docs'" tip="复制完整地址" msg="已复制 /docs 完整地址" />
       </div>
       <div class="dev-doc-row">
         <div class="dev-doc-icon">
@@ -349,12 +306,9 @@ function scopeText(scope: string): string {
         </div>
         <div class="dev-doc-main">
           <div class="dev-doc-name"><code class="dev-code-inline">/openapi.json</code> · OpenAPI 规范</div>
-          <div class="dev-doc-sub">机器可读规范——Agent 可直接读取的接口契约</div>
+          <div class="dev-doc-sub">Agent 直接读取的机器可读契约</div>
         </div>
-        <button class="btn btn-sm btn-plain" @click="copyDocPath('/openapi.json')">复制</button>
-      </div>
-      <div class="dev-status-line">
-        鉴权方式：请求头携带 <code class="dev-code-inline">Authorization: Bearer &lt;API Key&gt;</code>，权限跟随 Key 的 scope（只读 / 读写）。
+        <CopyIcon :text="apiBaseUrl + '/openapi.json'" tip="复制完整地址" msg="已复制 /openapi.json 完整地址" />
       </div>
     </div>
   </div>
@@ -372,7 +326,7 @@ function scopeText(scope: string): string {
         <label><input v-model="scope" type="radio" value="read_only" /> 只读</label>
         <label><input v-model="scope" type="radio" value="read_write" /> 读写</label>
       </div>
-      <div class="upload-hint">只读：查询 / 列库 / 列文档类操作可用，上传与删除类被拒绝（403）；读写：全量可用。</div>
+      <div class="upload-hint">只读：查询 / 列举类操作；读写：含上传等全部操作。</div>
     </div>
     <template #foot>
       <button class="btn btn-plain" :disabled="creating" @click="createOpen = false">取消</button>
@@ -382,7 +336,7 @@ function scopeText(scope: string): string {
     </template>
   </AppDialog>
 
-  <!-- 生成成功（明文唯一展示机会，D8：关闭即销毁，之后永不回显） -->
+  <!-- 生成成功（明文唯一展示机会，关闭即销毁，之后永不回显） -->
   <AppDialog :open="doneOpen" title="API Key 生成成功" @close="closeKeyDone">
     <div class="key-warnbar">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 9v5M12 17.5h.01" /><path d="M10.3 3.8L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.8a2 2 0 0 0-3.4 0z" /></svg>
@@ -393,9 +347,9 @@ function scopeText(scope: string): string {
       <span class="upload-hint">
         名称：{{ doneMeta?.name }} · 权限：{{ doneMeta ? scopeText(doneMeta.scope) : '' }}
       </span>
-      <button class="btn btn-sm btn-plain" @click="copyPlainKey">一键复制</button>
+      <CopyIcon :text="plainKey ?? ''" :disabled="!plainKey" tip="复制明文" msg="明文 Key 已复制" />
     </div>
-    <div class="upload-hint">同时已自动填入下方 MCP 接入的配置片段（D8）。</div>
+    <div class="upload-hint">明文已自动填入下方「MCP 接入」的配置片段。</div>
     <template #foot>
       <button class="btn btn-primary" @click="closeKeyDone">我已保存，关闭</button>
     </template>
