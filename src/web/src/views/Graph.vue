@@ -9,6 +9,8 @@
  *   的少量状态（选中面板、层级开关、可见数统计）做成响应式
  * - 布局：总览预计算收敛一次后静止；展开时新节点散布在所点节点附近
  *   （半径 80~150），只对受影响区域做局部力导向收敛，alpha 衰减到阈值即停
+ * - 联动：悬停详情面板「关联实体 / 两端实体」行 → 画布聚光——对应节点放大提亮 +
+ *   与选中实体间的连线点亮，其余节点连线转暗态；鼠标移开恢复选中态
  * - 视觉：宇宙星空主题（深蓝底 + 三层视差星场 / 星云 / 流星）；节点为暖橙系
  *   脉冲星（双环呼吸 + 十字芒，选中波纹扩散；样式选自 mvp3-node-styles.html
  *   「己 · 脉冲星」，度数越高越亮，核渐变/光晕按度数分档缓存精灵），选中/悬停放大突出
@@ -124,7 +126,14 @@ const errorMsg = ref<string | null>(null)
 const emptyState = ref(false)
 const panel = ref<PanelData | null>(null)
 const descFull = ref(false) // 走查增强 #3：详情描述默认收起，切换选中项时复位
-watch(panel, () => (descFull.value = false))
+// 面板悬停联动：悬停「关联实体 / 两端实体」行 → 画布聚光（对应节点放大提亮 +
+// 与选中实体的连线点亮，其余转暗态；移开恢复选中态）。行元素被替换时
+// mouseleave 不会再触发（切 Top N / 换选中项 / 关面板），watch 里兜底复位
+const panelHover = ref<string | null>(null)
+watch(panel, () => {
+  descFull.value = false
+  panelHover.value = null
+})
 // 关联实体展示条数：Top N（默认 5），跨实体保持；列表按关联度排序后截断，输入即生效
 const relCustomN = ref(5)
 
@@ -1143,9 +1152,17 @@ function drawEdge(c: CanvasRenderingContext2D, e: CanvasEdge, i: number, ts: num
   if (pts.length < 2) return
   const selected = sel?.kind === 'edge' && sel.index === i
   // 选中实体：只有 Top N 关联的边亮（与面板列表同口径），其余边转暗
-  const hi =
+  let hi =
     sel?.kind === 'node' && ((e.src === sel.id && neighbors.has(e.tgt)) || (e.tgt === sel.id && neighbors.has(e.src)))
-  const dim = !!sel && !selected && !hi
+  let dim = !!sel && !selected && !hi
+  // 面板悬停聚光：只点亮被悬停实体与选中实体之间的连线，其余连线转暗态；
+  // 悬停边详情端点时连线本就是选中项，保持亮、其余转暗
+  if (panelHover.value && sel?.kind === 'node') {
+    hi = (e.src === panelHover.value && e.tgt === sel.id) || (e.tgt === panelHover.value && e.src === sel.id)
+    dim = !hi
+  } else if (panelHover.value && sel?.kind === 'edge') {
+    dim = !selected
+  }
   c.beginPath()
   pts.forEach((p, k) => (k ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)))
   c.globalAlpha = dim ? PAL.dim : selected ? 1 : hi ? 0.95 : 0.8
@@ -1205,13 +1222,25 @@ function drawNode(c: CanvasRenderingContext2D, n: CanvasNode, ts: number) {
   const p = w2s(n)
   const selected = sel?.kind === 'node' && sel.id === n.id
   const hovered = hoverNode === n
-  const hi = !!(sel && neighbors.has(n.id))
-  const dim = !!sel && !selected && !hi
+  let hi = !!(sel && neighbors.has(n.id))
+  let dim = !!sel && !selected && !hi
+  // 面板悬停聚光：被悬停实体 + 选中实体保持点亮，其余节点转暗态；
+  // 边详情面板悬停端点时，两端实体都保持点亮（连线本就是选中项）
+  if (panelHover.value && sel?.kind === 'node') {
+    const inSpot = n.id === panelHover.value || n.id === sel.id
+    hi = inSpot
+    dim = !inSpot
+  } else if (panelHover.value && sel?.kind === 'edge') {
+    const e = edges[sel.index]
+    const inSpot = n.id === panelHover.value || n.id === e?.src || n.id === e?.tgt
+    hi = inSpot
+    dim = !inSpot
+  }
   // 选中/悬停放大 ~1.6 倍：缓动逼近目标值，「点谁谁突出」
   n.sc += ((selected || hovered ? 1.6 : 1) - n.sc) * 0.22
   const breathe = 1 + Math.sin(ts * 0.0022 + n.tw) * 0.06
-  // doc 模式边界实体：暗态 alpha ~0.35、半径 ×0.8（选中时提亮给出反馈）
-  const boundaryAlpha = n.boundary ? (selected ? 0.8 : 0.35) : 1
+  // doc 模式边界实体：暗态 alpha ~0.35、半径 ×0.8（选中/面板悬停提亮给出反馈）
+  const boundaryAlpha = n.boundary ? (selected || panelHover.value === n.id ? 0.8 : 0.35) : 1
   const r = Math.max(1.2, n.r * ap * cam.k * breathe) * n.sc * (n.boundary ? 0.8 : 1)
   c.globalAlpha = boundaryAlpha * (dim ? PAL.dim : 1)
   // 光晕：选中用动态径向渐变（原型 halo 峰值 0.5），其余用缓存精灵（0.28 同原型常态值）
@@ -1670,6 +1699,8 @@ onBeforeUnmount(() => {
           v-for="r in panelRels"
           :key="r.edgeIndex"
           class="gp-rel"
+          @mouseenter="panelHover = r.otherId"
+          @mouseleave="panelHover = null"
         >
           <span class="gp-rel-node" title="查看该实体详情" @click="jumpRelated(r)">{{ r.otherLabel }}</span>
           <span class="gp-rel-type">{{ r.keywords || '关联' }}</span>
@@ -1712,11 +1743,11 @@ onBeforeUnmount(() => {
           <span class="gp-v gp-mono">{{ panel.filePath || '未知' }}</span>
         </div>
         <div class="gp-sub">两端实体</div>
-        <div class="gp-rel">
+        <div class="gp-rel" @mouseenter="panelHover = panel.srcId" @mouseleave="panelHover = null">
           <span class="gp-rel-type">实体</span>
           <span class="gp-rel-node" title="查看该实体详情" @click="selectNode(panel.srcId)">{{ panel.srcId }}</span>
         </div>
-        <div class="gp-rel">
+        <div class="gp-rel" @mouseenter="panelHover = panel.tgtId" @mouseleave="panelHover = null">
           <span class="gp-rel-type">实体</span>
           <span class="gp-rel-node" title="查看该实体详情" @click="selectNode(panel.tgtId)">{{ panel.tgtId }}</span>
         </div>
