@@ -29,6 +29,7 @@ from app.database import close_pool, init_pool
 from app.errors import register_exception_handlers
 from app.llm_client import unified_embedding, unified_llm
 from app.logging import configure_logging, get_logger
+from app.mcp_server import McpAuthMiddleware, APP_VERSION, attach_registry, mcp_asgi_app, start_session_manager, stop_session_manager
 from app.middleware import register_middleware
 from app.rag_registry import RagRegistry
 from app.routers.auth import router as auth_router
@@ -79,13 +80,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     )
     registry.start_reaper()
     app.state.registry = registry  # 依赖层经 deps 取，不设模块级全局
+    attach_registry(registry)  # MCP 工具层桥接（mount 后 request.app 是子 app）
+    # MCP session manager 显式拉起（Stage 4 最大坑：mount 不跑子 app lifespan）
+    await start_session_manager()
 
     try:
         yield  # 此处之前是启动段，之后是关闭段
     finally:
-        # 关闭段：uvicorn 已排空在途请求，这里只负责释放资源
+        # 关闭段：uvicorn 已排空在途请求，这里只负责释放资源。
+        # 逆序（Stage 4）：淘汰任务 → session manager → 实例 → 连接池
         logger.info("开始停机：释放资源")
-        await registry.close_all()
+        await registry.stop_reaper()
+        await stop_session_manager()
+        await registry.close_all()  # 内部 stop_reaper 幂等跳过
         await close_pool()
         logger.info("排空完成、实例已释放")
 
@@ -141,7 +148,7 @@ _SECURITY_SCHEMES = {
 def create_app() -> FastAPI:
     application = FastAPI(
         title="kb-saas",
-        version="0.1.0",
+        version=APP_VERSION,  # 与 MCP serverInfo.version 同源（Stage 4）
         lifespan=lifespan,
         # D9：/docs 线上保留（Swagger UI）；安全边界在鉴权/限流/配额而非文档保密
         docs_url="/docs",
@@ -158,6 +165,9 @@ def create_app() -> FastAPI:
 
     application.openapi = _openapi_with_schemes  # type: ignore[method-assign]
 
+    # /mcp PAT 鉴权中间件（Stage 4）：先 add = 最内层，requestId 由外层
+    # RequestLogMiddleware 先行设置，401 响应能带上 requestId
+    application.add_middleware(McpAuthMiddleware)
     register_middleware(application)        # 内部按 requestId → 日志 → CORS 排序
     register_exception_handlers(application)
     # 静态发现层（/llms.txt、/robots.txt、/sitemap.xml）：必须先于任何 catch-all
@@ -169,6 +179,10 @@ def create_app() -> FastAPI:
     application.include_router(excerpts_router)
     application.include_router(graph_router)
     application.include_router(query_router)
+    # MCP 同进程挂载（Stage 4，D7）：必须先于 prod catch-all——先 mount 后注册的
+    # catch-all 才不会把 /mcp 吞成 SPA 假 200；mount 不跑子 app lifespan，
+    # session manager 由 lifespan 显式拉起/关闭
+    application.mount("/mcp", mcp_asgi_app(), name="mcp")
     if settings.app_env == "prod":
         _mount_prod_frontend(application)
     return application

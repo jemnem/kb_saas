@@ -144,6 +144,16 @@ def _with_scope(user: CurrentUser, auth_scope: str) -> CurrentUser:
     )
 
 
+async def user_by_pat(token: str) -> CurrentUser:
+    """PAT 校验公共入口（不依赖 Request，MVP6 Stage 4 /mcp 鉴权中间件复用）。
+
+    sha256(明文) 回库查 key 行 → 实时回库用户链（用户已删 401、租户
+    suspended 403）→ 附 scope。失败抛 UnauthorizedError/ForbiddenError，
+    语义与 current_user 的 PAT 路径完全一致。
+    """
+    return await _user_by_pat(token)
+
+
 async def current_user(request: Request) -> CurrentUser:
     """依赖①②合体：验令牌 → 回库查用户与租户 → 实时角色与归属。
 
@@ -163,11 +173,10 @@ async def current_user(request: Request) -> CurrentUser:
     return await _user_with_tenant_checked(user_id)
 
 
-async def tenant_workspace(
-    kb_id: str, user: CurrentUser = Depends(current_user)
-) -> TenantScope:
-    """依赖②的具体化：按 kb_id 查元数据 → 校验归属 → 产出已授权的 workspace。
+async def resolve_tenant_workspace(user: CurrentUser, kb_id: str) -> TenantScope:
+    """依赖②的核心实现（不依赖 FastAPI Depends，MVP6 Stage 4 MCP 工具层复用）。
 
+    按 kb_id 查元数据 → 校验归属 → 产出已授权的 workspace。
     workspace 从库里读，不是从请求里收——这是 Stage 4 最关键的一条防线。
     """
     try:
@@ -189,18 +198,34 @@ async def tenant_workspace(
     return TenantScope(user=user, kb_id=str(kb["id"]), workspace=kb["workspace"])
 
 
-def require_scope_write(user: CurrentUser = Depends(current_user)) -> CurrentUser:
-    """写操作作用域门槛（D6）：JWT（auth_scope=None）或读写 PAT 放行。
+async def tenant_workspace(
+    kb_id: str, user: CurrentUser = Depends(current_user)
+) -> TenantScope:
+    """依赖②的具体化：核心实现见 resolve_tenant_workspace（REST 与 MCP 共用）。"""
+    return await resolve_tenant_workspace(user, kb_id)
 
-    只读 PAT → 403 INSUFFICIENT_SCOPE，message 含当前 scope 与所需 scope。
-    用法：写端点追加 `_w: CurrentUser = Depends(require_scope_write)`；
-    只读端点一律不加。FastAPI 依赖缓存保证 current_user 不重复查库。
+
+def ensure_scope_write(user: CurrentUser) -> None:
+    """写操作作用域门槛的核心判断（不依赖 FastAPI Depends，MVP6 Stage 4 MCP 工具层复用）。
+
+    JWT（auth_scope=None）或读写 PAT 放行；只读 PAT → 403 INSUFFICIENT_SCOPE，
+    message 含当前 scope 与所需 scope。require_scope_write 依赖与 MCP 工具层
+    调用同一份判断，保证 REST 与 MCP 的 scope 语义永不漂移。
     """
     if user.auth_scope not in (None, "read_write"):
         raise InsufficientScopeError(
             f"当前令牌为只读作用域（{user.auth_scope}），该操作需要 read_write 权限",
             details={"scope": user.auth_scope, "required": "read_write"},
         )
+
+
+def require_scope_write(user: CurrentUser = Depends(current_user)) -> CurrentUser:
+    """写操作作用域门槛依赖（D6）：核心判断见 ensure_scope_write。
+
+    用法：写端点追加 `_w: CurrentUser = Depends(require_scope_write)`；
+    只读端点一律不加。FastAPI 依赖缓存保证 current_user 不重复查库。
+    """
+    ensure_scope_write(user)
     return user
 
 

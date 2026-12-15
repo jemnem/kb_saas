@@ -27,3 +27,7 @@ python-dotenv>=1.0.0,<2.0.0
 # 认证（Stage 4）：密码哈希 argon2id + JWT 签发验签
 pwdlib[argon2]>=0.2.0,<1.0.0
 pyjwt>=2.10.0,<3.0.0
+
+# 官方 MCP Python SDK，Stage 4 /mcp（安装：pip install "mcp>=1.9,<2.0.0"，conda env kb-saas；
+# 实际锁定版本见 requirements.lock.txt，与 lightrag 无依赖冲突可安全共存）
+mcp>=1.9,<2.0.0

@@ -259,6 +259,27 @@ async def retrieve_citations(
         return None, param
 
 
+async def collect_answer(
+    registry: RagRegistry,
+    rag: LightRAG,
+    workspace: str,
+    query: str,
+    history: list[dict],
+    opts: QueryOptions | None = None,
+) -> tuple[str, dict | None]:
+    """非流式聚合（MVP6 Stage 4 MCP kb_query 用，D3）：两段式管线全量聚合。
+
+    复用既有 retrieve_citations（第一段）+ stream_answer（第二段），不复制
+    管线逻辑；同步等待全量文本——桌面 Agent 工具超时约 60s，长文生成由
+    工具描述注明耗时预期。
+    """
+    citations, param = await retrieve_citations(registry, rag, workspace, query, history, opts)
+    parts: list[str] = []
+    async for token in stream_answer(registry, rag, workspace, query, param):
+        parts.append(token)
+    return "".join(parts), citations
+
+
 async def save_message(
     pool,
     *,

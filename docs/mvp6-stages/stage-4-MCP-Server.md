@@ -111,4 +111,27 @@
 
 ## 实现记录
 
-（空——执行本 stage 后回填：SDK 锁定版本、lifespan 最终写法、Claude Desktop 挂载实测记录、pytest 数量）
+（2026-12-15 执行回填）
+
+**SDK 锁定版本**：`mcp==1.30.0`（requirements.txt 约束 `mcp>=1.9,<2.0.0`，requirements.lock.txt 锁定 1.30.0；随装新增依赖 httpx-sse/jsonschema/pydantic-settings/referencing/rpds-py/sse-starlette 一并锁定）。以安装当刻 SDK 实测 API 为准的确认结果：`FastMCP(stateless_http=True, streamable_http_path="/")` 存在且生效；`ToolAnnotations` 无 `untrustedContentHint` 字段但 `model_config extra='allow'`，透传后客户端可读到（tools/list 实测）。
+
+**lifespan 最终写法**（`src/app/main.py`）：启动段 `init_pool → registry → start_reaper → attach_registry → start_session_manager()`；关闭段严格逆序：`stop_reaper → stop_session_manager → close_all（实例）→ close_pool`。两处与蓝本的实现层偏差（实测踩坑，均有注释）：
+
+1. **session manager 用 holder task 拉起**：anyio cancel scope 要求 enter/exit 同一 task，pytest 夹具 setup/teardown 跨 task 直接保存 context manager 会炸 "Attempted to exit cancel scope in a different task"——`start/stop_session_manager` 内部用 holder task（enter/exit 固定在 holder 内，start/stop 只发信号），main.py lifespan 与 conftest 夹具共用且幂等；
+2. **registry 经 `attach_registry` 桥接到 MCP 子 app 的 state**：mount 后子 app 的 `Starlette.__call__` 会把 `scope["app"]` 覆盖为子 app，工具内 `ctx.request_context.request.app` 拿到的是 MCP 子 app 而非主 FastAPI——registry 由主 lifespan 创建释放、引用挂到子 app state（非模块级全局持有）。
+
+**mount 形态**：`app.mount("/mcp", mcp.streamable_http_app())` + `streamable_http_path="/"`（子 app 收到剥离前缀的 "/"）。Starlette Mount 正则要求前缀后跟 "/"，POST /mcp 会 307 重定向到 /mcp/（HTTP 标准，SDK 客户端与主流客户端自动跟随，curl 需 `-L`）；307 在鉴权中间件之后发生，无 token 仍是 401。FastMCP 默认对 localhost host 自动开 DNS rebinding 保护（Host 白名单外 421），反向代理/公网域名下必拒——显式 `TransportSecuritySettings(enable_dns_rebinding_protection=False)`，传输层安全由 PAT Authorization 头承担。
+
+**错误转述**：FastMCP 的 `Tool.run` 会把工具异常包装成 `ToolError("Error executing tool {name}: ...")`（content 非纯 JSON）——工具统一出口 `_tool_exit` 捕获 AppError 后**返回** `CallToolResult(content=[TextContent(JSON)], isError=True)`（SDK 对 CallToolResult 返回值原样透传，实测），isError=true 且 JSON-RPC 层为成功响应。
+
+**工具返回形态**：kb_list_kbs/kb_list_documents 用 dict（`{"kbs": [...]}`/`{"documents": [...]}`）包数组返回——SDK 把 list 逐项拆成多个 content 块（空列表零块），dict 恒为单个 JSON 文本块，客户端解析形态稳定。
+
+**pytest 数量**：`tests/ -q` 全量 **110 passed**（基线 102 + 本 stage 新增 8：tests/integration/test_mcp_server.py 覆盖测试计划 1~8 条，第 9 条由全量回归承担）。测试形态：mcp SDK 客户端 `ClientSession` + `streamablehttp_client(httpx_client_factory=ASGITransport)` 直打真实 app，无需外部进程。
+
+**实测记录**（uvicorn 8000 被占用，起在 8001；真实主库 + 真实 PAT + 真实 LLM 入库/问答）：
+
+- curl JSON-RPC：无 Authorization → 401 + `www-authenticate: Bearer` + `{code,message,requestId}`；initialize → serverInfo `{"name":"kb-saas","version":"0.1.0"}` + 完整 instructions；tools/list 恰好 4 工具（annotations 齐全，描述 37~80 字符）；kb_list_kbs 返回验收库；kb_query 真实问答 7.5s 返回 462 字带引用答案（citations 1 chunk）且 conversation 落库（REST 会话列表可见 msg_count=2）；连续两个无 `Mcp-Session-Id` 头请求均成功（stateless）；只读 PAT 调 kb_upload_document → isError=true content=`{"code":"INSUFFICIENT_SCOPE",...}`；REST 同 PAT 建库/上传与 MCP 工具互通；
+- mcp SDK 客户端（ClientSession + streamablehttp_client 打真实进程）：initialize → tools/list → tools/call kb_list_documents（返回 processed 文档）全通；
+- 验收用 PAT 测后已吊销，临时明文文件已删除。
+
+**偏差点汇总**：① 见上述 lifespan 两处实现层偏差与 mount 307/DNS rebinding 说明；② kb_list_kbs/kb_list_documents 的 `document_count` 未提供（蓝本标注可选；按 workspace 查引擎状态表需要创建引擎实例，列表工具不应有此开销，后续有需求再加）；③ kb_query 固定开新会话（工具无 session_id 入参，进阶参数第一批不暴露，与蓝本一致）；④ 上传工具 `content_type` 参数保留在 inputSchema 但实现不消费（提取按扩展名，与 REST/引擎一致）；⑤ Claude Desktop 人工挂载实测留 Stage 7 smoke 第 6 步复验（本 stage 以官方 SDK 客户端 + curl 等价验证全链路）。

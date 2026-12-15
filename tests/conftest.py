@@ -100,12 +100,14 @@ def test_database():
 async def app_runtime():
     """手动执行 lifespan 的启动段/关闭段（ASGITransport 不触发 lifespan）。
 
-    与 main.py lifespan 完全同款：init_pool → 构建 registry → start_reaper；
-    teardown 先 close_all（finalize 引擎存储）再 close_pool。
+    与 main.py lifespan 完全同款：init_pool → 构建 registry → start_reaper
+    → start_session_manager（Stage 4：mount 不跑子 app lifespan，夹具同款显式拉起）；
+    teardown 严格逆序：淘汰任务 → session manager → close_all（实例）→ close_pool。
     """
     from app.database import close_pool, init_pool
     from app.llm_client import unified_embedding, unified_llm
     from app.main import app
+    from app.mcp_server import attach_registry, start_session_manager, stop_session_manager
     from app.rag_registry import RagRegistry
 
     pool = await init_pool()
@@ -114,9 +116,15 @@ async def app_runtime():
     )
     registry.start_reaper()
     app.state.registry = registry
-    yield app, pool
-    await registry.close_all()
-    await close_pool()
+    attach_registry(registry)  # MCP 工具层桥接（与 main.py lifespan 同款）
+    await start_session_manager()
+    try:
+        yield app, pool
+    finally:
+        await registry.stop_reaper()
+        await stop_session_manager()
+        await registry.close_all()
+        await close_pool()
 
 
 @pytest_asyncio.fixture
