@@ -84,6 +84,7 @@ type PanelData = PanelNode | PanelEdge
 const MAX_NODES = 300 // 画布节点上限（超过提示缩小范围）
 const OVERVIEW_LIMIT = 10 // 总览实体数（展现规则定稿：默认按复合权重 Top 10）
 const PICK_MIN_PX = 12 // 节点点击热区下限（屏幕像素）：渲染半径再小也保底 24×24px 可点目标
+const PANEL_W = 320 // 详情面板宽度（与 graph.css .graph-panel 的 width 保持一致）
 const ZOOM_MIN = 0.35
 const ZOOM_MAX = 2.6
 
@@ -352,7 +353,9 @@ function fitView(instant: boolean) {
 
 function focusCam(n: CanvasNode, kBoost: number) {
   const k = Math.max(0.6, Math.min(2.2, kBoost))
-  camTarget = { tx: cssW / 2 - n.x * k, ty: cssH / 2 - n.y * k, k }
+  // 详情面板打开时右侧被面板遮挡，改对准可见区域中心，避免聚焦节点藏在面板底下
+  const cx = panel.value ? (cssW - PANEL_W) / 2 : cssW / 2
+  camTarget = { tx: cx - n.x * k, ty: cssH / 2 - n.y * k, k }
 }
 
 function zoomStep(f: number) {
@@ -718,9 +721,9 @@ function selectEdge(i: number) {
   }
 }
 
-/** 关联实体行点击：跳到对端实体详情并画布高亮（探索闭环）；对端未加载时引导先展开 */
+/** 关联实体名点击：跳到对端实体详情，画布相机对准 + 脉冲高亮对端（探索闭环）；对端未加载时引导先展开 */
 function jumpRelated(r: { otherId: string; otherLabel: string }) {
-  if (byId.get(r.otherId)) selectNode(r.otherId)
+  if (byId.get(r.otherId)) selectNode(r.otherId, { pulse: true })
   else toast(`「${r.otherLabel}」未加载到画布，可展开邻居或搜索定位后再跳转`, 'warn')
 }
 
@@ -1694,11 +1697,17 @@ onBeforeUnmount(() => {
           v-for="r in panel.rels"
           :key="r.edgeIndex"
           class="gp-rel"
-          @click="jumpRelated(r)"
         >
-          <span class="gp-rel-node">{{ r.otherLabel }}</span>
+          <span class="gp-rel-node" title="查看该实体详情" @click="jumpRelated(r)">{{ r.otherLabel }}</span>
           <span class="gp-rel-type">{{ r.keywords || '关联' }}</span>
-          <span class="gp-rel-edge" title="查看连线详情" @click.stop="selectEdge(r.edgeIndex)">↔ 连线</span>
+          <button class="gp-rel-edge" title="查看这条连线的关系详情" @click="selectEdge(r.edgeIndex)">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M17 4l3 3-3 3M20 7H8" />
+              <path d="M7 20l-3-3 3-3M4 17h12" />
+            </svg>
+            连线
+          </button>
+          <span class="gp-rel-go" aria-hidden="true">›</span>
         </div>
         <button class="gp-expand" @click="expandFromPanel">⊕ 展开邻居（按需加载）</button>
         <!-- 分批展开：上一批被截断且画布未顶满时给出继续入口，重复点击幂等（按 id 去重） -->
@@ -1736,13 +1745,13 @@ onBeforeUnmount(() => {
           <span class="gp-v gp-mono">{{ panel.filePath || '未知' }}</span>
         </div>
         <div class="gp-sub">两端实体</div>
-        <div class="gp-rel" @click="selectNode(panel.srcId)">
+        <div class="gp-rel">
           <span class="gp-rel-type">实体</span>
-          <span class="gp-rel-text">{{ panel.srcId }}</span>
+          <span class="gp-rel-node" title="查看该实体详情" @click="selectNode(panel.srcId)">{{ panel.srcId }}</span>
         </div>
-        <div class="gp-rel" @click="selectNode(panel.tgtId)">
+        <div class="gp-rel">
           <span class="gp-rel-type">实体</span>
-          <span class="gp-rel-text">{{ panel.tgtId }}</span>
+          <span class="gp-rel-node" title="查看该实体详情" @click="selectNode(panel.tgtId)">{{ panel.tgtId }}</span>
         </div>
       </template>
     </div>

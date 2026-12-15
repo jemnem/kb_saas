@@ -303,56 +303,76 @@
   border-top: 1px solid rgba(255, 255, 255, 0.1);
   padding-top: 12px;
 }
+/* 行本身不是可点目标（不做整行高亮，避免与行内两个可点目标混淆）：
+   可点的只有「实体名 ›」链接与「连线」胶囊按钮，各走各的高亮 */
 .gp-rel {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 7px 10px;
   border-radius: 7px;
-  cursor: pointer;
   font-size: 12px;
   color: rgba(255, 255, 255, 0.8);
   margin-bottom: 3px;
-  border: 1px solid transparent;
-  transition: 0.12s;
-}
-.gp-rel:hover {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.15);
 }
 .gp-rel-type {
   flex-shrink: 0;
   font-size: 11px;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: rgba(63, 208, 140, 0.16);
-  color: #7dffbe;
-  border: 1px solid rgba(63, 208, 140, 0.3);
-  max-width: 110px;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  color: rgba(125, 255, 190, 0.55);
+  border: none;
+  max-width: 96px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .gp-rel-node {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: rgba(255, 255, 255, 0.92);
   font-weight: 500;
+  cursor: pointer;
+  transition: color 0.12s;
+}
+/* 双色语义与画布对齐：暖橙=实体（点实体名跳转），冷蓝=连线（按钮看边详情） */
+.gp-rel-node:hover {
+  color: #ffb668;
+}
+.gp-rel-go {
+  flex-shrink: 0;
+  color: rgba(255, 255, 255, 0.22);
+  font-size: 15px;
+  line-height: 1;
+  transition: 0.12s;
+}
+.gp-rel-node:hover ~ .gp-rel-go {
+  color: rgba(255, 182, 104, 0.9);
+  transform: translateX(2px);
 }
 .gp-rel-edge {
   flex-shrink: 0;
-  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: inherit;
   font-size: 11px;
-  padding: 1px 7px;
+  padding: 2px 8px;
   border-radius: 999px;
-  color: rgba(201, 213, 238, 0.5);
-  border: 1px solid rgba(159, 208, 255, 0.16);
+  cursor: pointer;
+  color: rgba(159, 208, 255, 0.75);
+  background: rgba(159, 208, 255, 0.07);
+  border: 1px solid rgba(159, 208, 255, 0.28);
   transition: 0.12s;
 }
-.gp-rel:hover .gp-rel-edge {
-  color: rgba(201, 213, 238, 0.9);
-  border-color: rgba(159, 208, 255, 0.4);
+.gp-rel-edge:hover {
+  color: #d6e7ff;
+  background: rgba(159, 208, 255, 0.18);
+  border-color: rgba(159, 208, 255, 0.55);
 }
 .gp-expand {
   width: 100%;
