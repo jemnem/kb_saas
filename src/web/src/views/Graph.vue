@@ -63,7 +63,7 @@ interface PanelNode {
   boundary: boolean
   description: string
   filePath: string
-  rels: { edgeIndex: number; keywords: string; dir: string; otherId: string }[]
+  rels: { edgeIndex: number; keywords: string; otherId: string; otherLabel: string }[]
 }
 
 interface PanelEdge {
@@ -683,8 +683,8 @@ function selectNode(id: string, opts: { focus?: boolean; pulse?: boolean } = {})
       return {
         edgeIndex: x.i,
         keywords: x.e.keywords,
-        dir: x.e.src === id ? `${n.id} → ${otherLabel}` : `${otherLabel} → ${n.id}`,
         otherId,
+        otherLabel,
       }
     })
   panel.value = {
@@ -716,6 +716,12 @@ function selectEdge(i: number) {
     description: e.description,
     filePath: e.filePath,
   }
+}
+
+/** 关联实体行点击：跳到对端实体详情并画布高亮（探索闭环）；对端未加载时引导先展开 */
+function jumpRelated(r: { otherId: string; otherLabel: string }) {
+  if (byId.get(r.otherId)) selectNode(r.otherId)
+  else toast(`「${r.otherLabel}」未加载到画布，可展开邻居或搜索定位后再跳转`, 'warn')
 }
 
 function clearSelection() {
@@ -1683,15 +1689,16 @@ onBeforeUnmount(() => {
           <span class="gp-k">来源文档</span>
           <span class="gp-v gp-mono">{{ panel.filePath || '未知' }}</span>
         </div>
-        <div class="gp-sub">关联关系（{{ panel.rels.length }}）</div>
+        <div class="gp-sub">关联实体（{{ panel.rels.length }}）</div>
         <div
           v-for="r in panel.rels"
           :key="r.edgeIndex"
           class="gp-rel"
-          @click="selectEdge(r.edgeIndex)"
+          @click="jumpRelated(r)"
         >
-          <span class="gp-rel-type">{{ r.keywords || '关系' }}</span>
-          <span class="gp-rel-text">{{ r.dir }}</span>
+          <span class="gp-rel-node">{{ r.otherLabel }}</span>
+          <span class="gp-rel-type">{{ r.keywords || '关联' }}</span>
+          <span class="gp-rel-edge" title="查看连线详情" @click.stop="selectEdge(r.edgeIndex)">↔ 连线</span>
         </div>
         <button class="gp-expand" @click="expandFromPanel">⊕ 展开邻居（按需加载）</button>
         <!-- 分批展开：上一批被截断且画布未顶满时给出继续入口，重复点击幂等（按 id 去重） -->

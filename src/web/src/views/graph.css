@@ -333,10 +333,26 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.gp-rel-text {
+.gp-rel-node {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: rgba(255, 255, 255, 0.92);
+  font-weight: 500;
+}
+.gp-rel-edge {
+  flex-shrink: 0;
+  margin-left: auto;
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: rgba(201, 213, 238, 0.5);
+  border: 1px solid rgba(159, 208, 255, 0.16);
+  transition: 0.12s;
+}
+.gp-rel:hover .gp-rel-edge {
+  color: rgba(201, 213, 238, 0.9);
+  border-color: rgba(159, 208, 255, 0.4);
 }
 .gp-expand {
   width: 100%;
