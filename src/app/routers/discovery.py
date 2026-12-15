@@ -25,7 +25,7 @@ router = APIRouter(tags=["discovery"])
 LLMS_TXT = """# 知库 kb-saas
 
 > 多租户知识库 SaaS：上传文档，LightRAG 引擎解析入图，用自然语言提问，
-> 回答带逐字引用。提供 REST API 与 MCP Server（Stage 4 上线后），可被 AI Agent 编程调用。
+> 回答带逐字引用。提供 REST API 与 MCP Server，可被 AI Agent 编程调用。
 
 ## 产品定位
 知库 kb-saas 面向个人与团队，把散落在文档里的知识变成可问答的资产：上传
@@ -42,12 +42,17 @@ JavaScript 的产品说明，机器可读的接口规范见 /openapi.json。
 - POST /kb                         创建知识库
 - POST /kb/{kb_id}/documents       上传文档入库（消耗入库额度）
 - POST /kb/{kb_id}/query           知识库问答（SSE 流式，回答带逐字引用）
+- POST /kb/{kb_id}/query/job       异步问答：202 返回 job_id，免 SSE 客户端
+- GET  /queries/{job_id}           轮询异步问答结果（completed 带 answer/citations）
+- POST /mcp                        MCP Server 入口（Streamable HTTP，stateless，
+                                   PAT 鉴权；工具 kb_list_kbs/kb_list_documents/
+                                   kb_query/kb_upload_document，无删除类工具）
 - GET  /kb/{kb_id}/graph/overview  知识图谱（实体/关系）只读查询
 - 其余端点（会话、摘录、文档状态、图谱扩展等）以 /openapi.json 为准
 
 ## 鉴权方式
 - Web 会话：JWT（Authorization: Bearer，短时效访问令牌 + 刷新令牌）
-- Agent / 程序化调用：PAT 个人访问令牌（Authorization: Bearer kb_...，Stage 3 上线）；
+- Agent / 程序化调用：PAT 个人访问令牌（Authorization: Bearer kb_...）；
   在站内「开发者」页生成，只读/读写两种作用域
 
 ## When to use

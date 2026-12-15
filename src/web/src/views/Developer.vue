@@ -155,6 +155,19 @@ const mcpSnippetParts = computed(() => {
 
 // ---------- 复制工具 ----------
 
+function buildSnippetText(token: string): string {
+  // 片段构造单一来源（mcpSnippetParts 亦由此派生），字段变更只改这一处
+  return JSON.stringify(
+    {
+      mcpServers: {
+        'kb-saas': { type: 'http', url: MCP_URL, headers: { Authorization: token } },
+      },
+    },
+    null,
+    2,
+  )
+}
+
 async function copyText(text: string, msg: string) {
   if (navigator.clipboard && navigator.clipboard.writeText) {
     try {
@@ -187,16 +200,10 @@ async function copyMcpUrl() {
 async function copyMcpSnippet() {
   const filled = mcpFillKey.value !== null
   const token = 'Bearer ' + (filled ? (mcpFillKey.value as string) : KEY_PLACEHOLDER)
-  const text = JSON.stringify(
-    {
-      mcpServers: {
-        'kb-saas': { type: 'http', url: MCP_URL, headers: { Authorization: token } },
-      },
-    },
-    null,
-    2,
+  await copyText(
+    buildSnippetText(token),
+    filled ? '配置片段已复制（含已填入的 Key）' : '配置片段已复制（含占位符，请替换）',
   )
-  await copyText(text, filled ? '配置片段已复制（含已填入的 Key）' : '配置片段已复制（含占位符，请替换）')
 }
 
 function copyDocPath(path: string) {
@@ -296,7 +303,7 @@ function scopeText(scope: string): string {
         <div class="dev-card-title">MCP 接入</div>
         <div class="dev-card-desc">让 Claude Desktop / Cursor 等桌面 Agent 原生挂载你的知识库</div>
       </div>
-      <span class="tag tag-warn">Stage 4 上线</span>
+      <span class="tag tag-success">MCP 已上线</span>
     </div>
     <div class="dev-card-body">
       <div class="dev-row-label">
@@ -313,7 +320,7 @@ function scopeText(scope: string): string {
       </div>
       <pre class="dev-snippet">{{ mcpSnippetParts.before }}<span :class="mcpSnippetParts.filled ? 'filled' : 'ph'">{{ mcpSnippetParts.token }}</span>{{ mcpSnippetParts.after }}</pre>
       <div v-if="!mcpSnippetParts.filled" class="dev-guide">先在上方生成 API Key——生成成功后会自动填入片段，明文不再回显</div>
-      <div class="dev-status-line">MCP Server 计划在 Stage 4 上线，片段可先复制备用。</div>
+      <div class="dev-status-line">MCP Server 已上线（Streamable HTTP · stateless）：把配置片段粘进 Claude Desktop / Cursor 即可挂载。</div>
     </div>
   </div>
 

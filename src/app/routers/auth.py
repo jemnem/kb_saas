@@ -15,13 +15,14 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Request, Response, status
 from pydantic import BaseModel, EmailStr, Field
 
-from app.auth.deps import CurrentUser, current_user
+from app.auth.deps import CurrentUser, current_user, require_scope_write
 from app.auth.jwt import (
     create_access_token,
     hash_refresh_token,
@@ -319,12 +320,18 @@ async def me(user: CurrentUser = Depends(current_user)) -> UserOut:
     "/api-keys",
     response_model=ApiKeyCreatedOut,
     status_code=status.HTTP_201_CREATED,
-    responses=err_responses(400, 401, 409, 422),
+    responses=err_responses(400, 401, 403, 409, 422),
 )
 async def create_api_key(
-    body: ApiKeyCreateIn, user: CurrentUser = Depends(current_user)
+    body: ApiKeyCreateIn,
+    user: CurrentUser = Depends(current_user),
+    _w: CurrentUser = Depends(require_scope_write),
 ) -> ApiKeyCreatedOut:
-    """生成 PAT：明文 key 仅在本响应出现一次；活跃 Key 上限 20 → 409。"""
+    """生成 PAT：明文 key 仅在本响应出现一次；活跃 Key 上限 20 → 409。
+
+    写操作接线 require_scope_write（stage-3 蓝本"一切非 GET"）：只读 PAT 生成
+    读写 Key = 一跳自我提权，必须 403 INSUFFICIENT_SCOPE 堵死。
+    """
     plain, row = await api_key_service.generate(
         get_pool(), user_id=user.id, name=body.name, scope=body.scope
     )
@@ -363,13 +370,24 @@ async def list_api_keys(user: CurrentUser = Depends(current_user)) -> list[ApiKe
 @router.delete(
     "/api-keys/{key_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    responses=err_responses(401, 404, 409),
+    responses=err_responses(401, 403, 404, 409),
 )
-async def revoke_api_key(key_id: str, user: CurrentUser = Depends(current_user)) -> None:
+async def revoke_api_key(
+    key_id: str,
+    user: CurrentUser = Depends(current_user),
+    _w: CurrentUser = Depends(require_scope_write),
+) -> None:
     """吊销 PAT：即时生效（每请求回库查 key 行，下一条请求即 401）。
 
-    不存在/非本人 → 404（统一，不暴露存在性）；已吊销再吊销 → 409（非法状态迁移）。
+    写操作接线 require_scope_write：只读 PAT 可吊销用户的读写 Key（对其 Agent
+    的 DoS），与"一切非 GET 接线"的蓝本契约一致。不存在/非本人 → 404（统一，
+    不暴露存在性）；已吊销再吊销 → 409（非法状态迁移）；非法 UUID 按不存在
+    处理（仓库既有约定，防 asyncpg DataError 500）。
     """
+    try:
+        uuid.UUID(key_id)
+    except ValueError:
+        raise NotFoundError("Key 不存在")
     row = await api_key_repo.find_owned(get_pool(), key_id=key_id, user_id=user.id)
     if row is None:
         raise NotFoundError("Key 不存在")

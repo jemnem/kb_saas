@@ -185,6 +185,10 @@ async def test_read_only_pat_scope_enforced(client, app_runtime, owner, monkeypa
         ("DELETE", f"/kb/{kb_id}/sessions/{conv_id}", {}),
         ("POST", f"/kb/{kb_id}/excerpts",
          {"json": {"messages": [{"session_id": conv_id, "msg_created_at": "2026-01-01T00:00:00Z", "seq": 0}]}}),
+        # PAT 管理自身也是写端点（stage-7 review 安全修复）：只读 PAT 生成读写
+        # Key = 一跳自我提权，吊销他人读写 Key = DoS，均须 403
+        ("POST", "/auth/api-keys", {"json": {"name": "越权提权", "scope": "read_write"}}),
+        ("DELETE", "/auth/api-keys/00000000-0000-0000-0000-000000000000", {}),
     ]
     for method, url, kw in write_cases:
         r = await client.request(method, url, headers=P, **kw)
@@ -210,6 +214,8 @@ async def test_revoke_semantics(client, app_runtime, owner):
     assert r.status_code == 404, r.text
     ghost = str(uuid.uuid4())
     assert (await client.delete(f"/auth/api-keys/{ghost}", headers=H)).status_code == 404
+    # 非法 UUID 按不存在处理（404 而非 500，Stage 7 review 修复回归锁）
+    assert (await client.delete("/auth/api-keys/not-a-uuid", headers=H)).status_code == 404
 
     k = await _mk_key(client, H, name="待吊销", scope="read_only")
     P = _pat(k["key"])
