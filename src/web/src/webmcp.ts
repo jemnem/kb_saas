@@ -9,6 +9,9 @@
  *   全部 readOnlyHint: true，不注册任何写/删除工具
  * - 登录态在 handler 运行时检查（不在注册时锁死——登录态会变）：
  *   未登录 → 引导文本；401 → "登录已过期"引导文本；均作为工具结果返回，非异常
+ * - description 一律事实陈述句，不含命令式指令（Ora injection-surface 检查：
+ *   工具元数据会被 Agent 读进上下文，"请先调用 X"类文案是元数据注入面）；
+ *   引导语义放参数 description 与运行结果文本（那两处不是注入面）
  */
 import { kbApi, type KB } from './api/kb'
 import { documentsApi } from './api/documents'
@@ -242,7 +245,7 @@ const QA_SCHEMA: ModelContextTool['inputSchema'] = {
   properties: {
     kb_id: {
       type: 'string',
-      description: '目标知识库 ID；未提供且账号只有一个知识库时自动使用该库',
+      description: '目标知识库 ID。账号仅有一个知识库时可省略（自动使用该库）；缺省且账号存在多个知识库时，返回知识库清单及各库 kb_id。',
     },
     query: { type: 'string', description: '要提问或检索的问题文本' },
   },
@@ -252,7 +255,7 @@ const QA_SCHEMA: ModelContextTool['inputSchema'] = {
 const listKbTool: ModelContextTool = {
   name: 'list_knowledge_bases',
   description:
-    '列出当前用户可访问的全部知识库，返回每个库的 kb_id、名称与文档数。调用 search_kb 或 query_kb 需要指定 kb_id 时，请先用本工具获取。',
+    '列出当前用户可访问的全部知识库，返回每个库的 kb_id、名称与文档数。适用于需要枚举 kb_id、判断账号下有几个知识库的场景。',
   inputSchema: { type: 'object', properties: {}, required: [] },
   annotations: { readOnlyHint: true },
   execute: async () => {
@@ -284,7 +287,7 @@ const listKbTool: ModelContextTool = {
 const searchKbTool: ModelContextTool = {
   name: 'search_kb',
   description:
-    '在指定知识库中检索并返回回答摘要与引用文件清单，适合快速定位资料来源。未提供 kb_id 且账号有多个知识库时，请先调用 list_knowledge_bases 获取 kb_id。',
+    '在指定知识库中检索并返回回答摘要与引用文件清单，适合快速定位资料来源。kb_id 缺省且账号存在多个知识库时，返回账号的知识库清单及各库 kb_id。',
   inputSchema: QA_SCHEMA,
   annotations: { readOnlyHint: true },
   execute: async (args) => runQueryTool(args ?? {}, 'search'),
@@ -293,7 +296,7 @@ const searchKbTool: ModelContextTool = {
 const queryKbTool: ModelContextTool = {
   name: 'query_kb',
   description:
-    '向指定知识库提问，返回完整回答正文与全部引用来源（共 N 条引用计数）。未提供 kb_id 且账号有多个知识库时，请先调用 list_knowledge_bases 获取 kb_id。',
+    '向指定知识库提问，返回完整回答正文与全部引用来源（含引用条数）。kb_id 缺省且账号存在多个知识库时，返回账号的知识库清单及各库 kb_id。',
   inputSchema: QA_SCHEMA,
   annotations: { readOnlyHint: true },
   execute: async (args) => runQueryTool(args ?? {}, 'query'),

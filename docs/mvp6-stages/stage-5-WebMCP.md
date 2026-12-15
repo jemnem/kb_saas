@@ -119,6 +119,15 @@
 - 已执行：本机 8000/5173 被占用 → 后端起 8001（`CORS_ORIGINS=http://localhost:5173,http://localhost:5174`）+ vite dev 起 5174（`VITE_API_BASE_URL=http://localhost:8001 --bypass-lock`，vite 8 单实例锁需该旗标）；`curl /src/webmcp.ts` 经 vite 返回 200 且转换产物含全部关键符号；CORS 预检（Origin 5174 → 8001 OPTIONS /kb）200 且 `Access-Control-Allow-Origin: http://localhost:5174`；未登录真实后端 `GET /kb` 返回 401（与 handler 401 分支吻合）；测后进程已 kill，端口已释放；
 - **留给主窗口补做**（浏览器 MCP SSRF 守卫拦截 localhost/private 网段，需以 `OBSCURA_ALLOW_PRIVATE_NETWORK=1` 重启 Obscura 后执行）：真实浏览器注入 `document.modelContext` mock（registerContext 捕获工具列表，测毕 delete 清理）→ 刷新/re-import `/src/webmcp.ts?v=1` 调 `initWebMCP()` → 断言 3 工具注册 → 登录态下 `list_knowledge_bases` 返回真实库列表、`query_kb` 返回聚合全文 + 引用计数 → 路由切换（chat ↔ graph ↔ 首页）幂等回归。登录态账号需页面已有登录或真实注册（验证码走真实邮件通道，本次未创建账号）。
 
+### 上线后审计复测（2026-12-15）
+
+`npx ax@0.20 webmcp-audit http://localhost:5173` 首测 94/A（Trust 72）：唯一 warning `injection-surface`——"2 of 3 tools carry instruction-shaped text in their own metadata"，判定依据是 description 提及其他工具名并指示 Agent 参照（`search_kb`/`query_kb` 的"参考 list_knowledge_bases 的返回值确定 kb_id"）。整改两处：
+
+1. **工具元数据去命令式**：3 个 description + kb_id 参数描述改纯事实陈述句（只描述自身行为事实，如"kb_id 缺省且账号存在多个知识库时，返回账号的知识库清单及各库 kb_id"），不提任何工具名；工具间引导语义保留在 handler 运行结果文本（`resolveKbId` 的引导文本、"无法确定目标知识库"提示——运行结果不是元数据注入面）。行为描述与实现核对过：非法 kb_id 透传后端 404（不返回清单），故参数描述只覆盖缺省路径。
+2. **vite dev `/openapi.json` 假 200**：带扩展名的 `/openapi.json` 被 `isViteInternal` 正则放行 → vite 找不到文件 → spa fallback 回 HTML 假 200（audit 发现）。`vite.config.ts` 加 `BACKEND_DOCS_FILES` 白名单 + proxy 到后端，dev 所见即 prod 真实产物（实测 5173 返回 `server: uvicorn` + 真实 JSON）。
+
+复测 **100/A+（trust/tool-quality/task-completion/shared-experience 全 100，零 warning）**；`npm run build` 终验通过。注：`imperativeToolCount: 3` 为统计字段不参与扣分；规范沉淀在 `webmcp.ts` 模块头注释（description 一律事实陈述句）。
+
 ### 偏差点
 
 - `list_knowledge_bases` 的"文档数"契约：kb 列表接口无文档数字段，handler 对每个库并行调 `documentsApi.list`（只读 GET）补齐，取数失败降级显示"未知"不阻断列表——超出蓝本"只复用 kb.ts"字面范围，属只读复用 documents.ts，未改任何共享层；

@@ -14,6 +14,11 @@ const BACKEND_FALLBACK = 'http://localhost:8000'
 // 发现文件：代理到后端真实内容（有扩展名，勿被当成前端路由 404）
 const DISCOVERY_FILES = ['/llms.txt', '/robots.txt', '/sitemap.xml']
 
+// 后端 API 文档产物：dev 下同样代理到后端。若不代理，/openapi.json 会被
+// isViteInternal 的扩展名正则放行 → vite 找不到文件 → spa fallback 回 HTML
+// 假 200（ax webmcp-audit 2026-12-15 发现）；代理后开发时所见即 prod 真实产物。
+const BACKEND_DOCS_FILES = ['/openapi.json']
+
 // SPA 前端路由白名单（与 src/app/main.py 的 _is_frontend_route 同口径）
 function isFrontendRoute(path: string): boolean {
   return (
@@ -67,7 +72,12 @@ function spaGuardPlugin(): Plugin {
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const path = (req.url ?? '/').split('?')[0].split('#')[0]
-        if (isFrontendRoute(path) || DISCOVERY_FILES.includes(path) || isViteInternal(path)) {
+        if (
+          isFrontendRoute(path) ||
+          DISCOVERY_FILES.includes(path) ||
+          BACKEND_DOCS_FILES.includes(path) ||
+          isViteInternal(path)
+        ) {
           next()
           return
         }
@@ -94,6 +104,7 @@ export default defineConfig(({ mode }) => {
         '/llms.txt': { target: backend, changeOrigin: true },
         '/robots.txt': { target: backend, changeOrigin: true },
         '/sitemap.xml': { target: backend, changeOrigin: true },
+        '/openapi.json': { target: backend, changeOrigin: true },
       },
     },
   }

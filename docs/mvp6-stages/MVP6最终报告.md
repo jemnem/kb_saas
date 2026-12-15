@@ -59,6 +59,8 @@ migration 012 建 `api_key` 表（SHA-256 哈希 + prefix + scope CHECK，DDL �
 
 新建 `src/web/src/webmcp.ts` 唯一收口：feature detection（`'modelContext' in document`）不支持时一条 debug 日志后静默跳过（无请求、无 UI 变化、无报错——D1 无风险降级）；注册 3 个只读工具 `list_knowledge_bases` / `search_kb` / `query_kb`（`readOnlyHint: true`、schema 全类型化、description ≥20 字符）；handler 复用 `chat.ts` SSE 流聚合全文（行缓冲防事件截断），错误转 Agent 可读文本（401 引导登录、429 转述 RATE_LIMITED），模块级 flag 幂等注册。后端零改动，不注册任何写/删除工具（D6）。54 项静态契约断言全过（rolldown 打包真实文件）；模拟宿主走查已执行（CORS 预检、未登录 401 分支、转换产物符号核验）。
 
+**上线后审计复测（2026-12-15）**：`npx ax@0.20 webmcp-audit`（前端 SPA 审计）首测 94/A——唯一 warning 为 Trust 层 `injection-surface`（工具 description 内"请先调用 X"类命令式引导被判定为元数据注入面）。整改：3 个工具 description 与 kb_id 参数描述改纯事实陈述句（kb_id 缺省行为如实描述，工具间引导语义移至 handler 运行结果文本——该处不是元数据注入面）；同批修复 vite dev 下 `/openapi.json` 被 `isViteInternal` 扩展名正则放行后落 spa fallback 回 HTML 假 200（加入代理白名单，dev 所见即 prod 真实产物）。复测 **100/A+，四层全满分、零 warning**（`npm run build` 终验通过）。
+
 **关键文件**：`src/web/src/webmcp.ts`、`src/web/src/main.ts`
 
 ### Stage 6 — 查询异步 job（commit 190b8ec）
