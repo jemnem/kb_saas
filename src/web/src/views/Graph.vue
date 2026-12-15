@@ -1487,6 +1487,7 @@ async function ensureValidKb(): Promise<KB[]> {
       kbId.value = list[0].id
       focusLabel.value = ''
       void router.replace({ name: 'graph', params: { kbId: kbId.value } })
+      void loadOverview(true) // 换库分支自行重拉有效库总览（在途旧库请求按快照自会作废）
     }
     return list
   } catch {
@@ -1538,11 +1539,14 @@ onMounted(async () => {
   resizeCanvas()
   bindEvents()
   rafId = requestAnimationFrame(loop)
-  // 先校验 kbId（无效时自动落到第一个知识库），再发起任何按库取数的请求
-  const kbList = await ensureValidKb()
+  // kb 校验与总览并行发起（首开大头是 overview）：总览按当前 kbId 先发；
+  // 校验发现 kbId 无效时，loadOverview 内按请求时快照作废在途结果，换库分支
+  // 自行重拉有效库总览
+  const kbListPromise = ensureValidKb()
+  void loadOverview(true)
+  const kbList = await kbListPromise
   void ensureKb(kbList.length ? kbList : undefined)
   void loadDocOptions() // 文档下拉与总览并行加载，失败静默降级
-  await loadOverview(true)
 })
 
 function bindEvents() {

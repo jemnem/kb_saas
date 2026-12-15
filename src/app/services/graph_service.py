@@ -148,48 +148,65 @@ async def _branch_stats(
     - chain_depth：二跳内最长链长——每个一跳邻居若还存在指向其他节点的边
       （排除回边与自环）则 +1，取最大值，上限 2；无邻居为 0。
 
-    candidates 的一跳邻居 id 集合一次查出再判后继，不对每个节点单独查。
-    返回 {id: (branch_weight, chain_depth)}，不在结果里的节点为 (0, 0)。
+    2026-12-15 性能改写：原 cd CTE 对每个一跳邻居行执行相关 EXISTS
+    （src=nb OR tgt=nb 跨索引 OR 退化为对全边表逐行扫描，1 万边实测 ~1.4s）。
+    现改为三次集合扫描（候选邻接 adj、邻居邻接 adj2、各自度数）+ 哈希连接，
+    「nb 是否有指向别处的边」用 deg(nb) − edges(nid↔nb) > 0 判定，与 EXISTS
+    语义等价：deg(nb) 已排除自环，减去 nb↔nid 之间的全部边后剩余即指向其他
+    节点的边数。9907 边实测 1400ms → ~20ms。返回 {id: (branch_weight,
+    chain_depth)}，不在结果里的节点为 (0, 0)。
     """
     if not node_ids:
         return {}
     rows = await pool.fetch(
         """
-        WITH e AS (
-            SELECT src_id, tgt_id FROM lightrag_graph_edges
-            WHERE workspace = $1 AND namespace = $2
+        WITH cand AS (
+            SELECT unnest($3::text[]) AS id
         ),
-        hop1 AS (
-            SELECT DISTINCT src_id AS nid, tgt_id AS nb FROM e
-            WHERE src_id = ANY($3::text[]) AND src_id <> tgt_id
-            UNION
-            SELECT DISTINCT tgt_id AS nid, src_id AS nb FROM e
-            WHERE tgt_id = ANY($3::text[]) AND src_id <> tgt_id
+        adj AS (
+            SELECT e.src_id AS nid, e.tgt_id AS nb
+            FROM lightrag_graph_edges e JOIN cand c ON e.src_id = c.id
+            WHERE e.workspace = $1 AND e.namespace = $2 AND e.src_id <> e.tgt_id
+            UNION ALL
+            SELECT e.tgt_id AS nid, e.src_id AS nb
+            FROM lightrag_graph_edges e JOIN cand c ON e.tgt_id = c.id
+            WHERE e.workspace = $1 AND e.namespace = $2 AND e.src_id <> e.tgt_id
+        ),
+        nbs AS (
+            SELECT DISTINCT nb FROM adj
+        ),
+        adj2 AS (
+            SELECT e.src_id AS a, e.tgt_id AS b
+            FROM lightrag_graph_edges e JOIN nbs n ON e.src_id = n.nb
+            WHERE e.workspace = $1 AND e.namespace = $2 AND e.src_id <> e.tgt_id
+            UNION ALL
+            SELECT e.tgt_id AS a, e.src_id AS b
+            FROM lightrag_graph_edges e JOIN nbs n ON e.tgt_id = n.nb
+            WHERE e.workspace = $1 AND e.namespace = $2 AND e.src_id <> e.tgt_id
         ),
         hop2 AS (
-            SELECT DISTINCT h.nid, x.tgt_id AS to_id
-            FROM hop1 h JOIN e x ON x.src_id = h.nb
-            WHERE x.tgt_id <> h.nid AND x.src_id <> x.tgt_id
-            UNION
-            SELECT DISTINCT h.nid, x.src_id AS to_id
-            FROM hop1 h JOIN e x ON x.tgt_id = h.nb
-            WHERE x.src_id <> h.nid AND x.src_id <> x.tgt_id
+            SELECT DISTINCT adj.nid AS nid, adj2.b AS to_id
+            FROM adj JOIN adj2 ON adj2.a = adj.nb
+            WHERE adj2.b <> adj.nid
         ),
         reach AS (
-            SELECT nid, nb AS to_id FROM hop1
+            SELECT nid, nb AS to_id FROM adj
             UNION
             SELECT nid, to_id FROM hop2
         ),
-        bw AS (SELECT nid, count(*) AS v FROM reach GROUP BY nid),
+        bw AS (
+            SELECT nid, count(*) AS v FROM reach GROUP BY nid
+        ),
+        nbdeg AS (
+            SELECT a AS id, count(*) AS v FROM adj2 GROUP BY a
+        ),
+        pairdeg AS (
+            SELECT nid, nb, count(*) AS v FROM adj GROUP BY nid, nb
+        ),
         cd AS (
-            SELECT h.nid, max(CASE WHEN EXISTS (
-                SELECT 1 FROM e x
-                WHERE x.src_id <> x.tgt_id
-                  AND ((x.src_id = h.nb AND x.tgt_id <> h.nid)
-                    OR (x.tgt_id = h.nb AND x.src_id <> h.nid))
-            ) THEN 2 ELSE 1 END) AS v
-            FROM hop1 h
-            GROUP BY h.nid
+            SELECT pd.nid, max(CASE WHEN coalesce(nd.v, 0) - pd.v > 0 THEN 2 ELSE 1 END) AS v
+            FROM pairdeg pd LEFT JOIN nbdeg nd ON nd.id = pd.nb
+            GROUP BY pd.nid
         )
         SELECT cd.nid, coalesce(bw.v, 0) AS branch_weight, cd.v AS chain_depth
         FROM cd LEFT JOIN bw ON bw.nid = cd.nid

@@ -38,7 +38,7 @@ from app.logging import get_logger
 
 logger = get_logger(__name__)
 
-DEFAULT_MAX_IDLE_SECONDS = 300  # 空闲 5 分钟淘汰
+DEFAULT_MAX_IDLE_SECONDS = 1800  # 空闲 30 分钟淘汰（实例冷启动 ~400ms，过短会让用户切页回来撞冷启动）
 DEFAULT_REAP_INTERVAL_SECONDS = 30
 
 
