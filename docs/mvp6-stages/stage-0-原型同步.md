@@ -91,4 +91,22 @@
 
 ## 实现记录
 
-（空——执行本 stage 后回填：实际产出路径、与原型的偏差点、走查结论）
+（2026-12-15 回填）
+
+**实际产出**：`docs/prototypes/mvp6-prototype.html`（复制 mvp3 基础后增量修改，约 3.4k 行）。mvp3-prototype.html 零改动（git diff 确认）；未触碰任何 `src/` 代码；未 commit。
+
+**实现要点**：
+
+- 路由接入：`TITLES` 增 `dev:'开发者'`；`go()` 视图数组补 `'dev'`、渲染分支 `if(view==='dev') renderDev()`；面包屑沿用既有条件表达式（dev 不在拼 KB 名的视图列表中，天然只显示「开发者」）；登录守卫沿用 `if(!loggedIn) view='login'`，未登录 `go('dev')` 落回登录页。
+- ① API Keys：内存数组 `apiKeys`（id/name/scope/created/lastUsed/revoked，不进 localStorage）；空态与表格互斥渲染；scope tag `只读=tag-info`/`读写=tag-success`，状态 `活跃=tag-success`/`已吊销=tag-danger`；生成弹窗默认名「我的 Agent」（maxlength=50）+ scope 单选默认只读；生成成功为独立弹窗 `#dlg-key-done`——黄色警示条"明文仅此一次显示，关闭后无法再查看" + 明文完整等宽展示（不打码）+ 一键复制 +「我已保存，关闭」；吊销确认文案含"吊销后所有使用该 Key 的 Agent 立即收到 401，不可恢复"，确认后行变已吊销、吊销按钮消失。
+- ② D8 两个渲染分支：`mcpFillKey`（片段填入的明文）+ `mcpKeyId`（填入来源 Key id）。生成成功那一刻 `mcpFillKey=plainKey` 片段自动填入（高亮绿色）；填入来源被吊销（或全部吊销）后 `mcpFillKey=null` 回占位符 `<你的 API Key——生成后自动填入，不再回显>`（高亮黄色），引导文案"先在上方生成 API Key"同步显隐；`closeKeyDone()` 关闭成功弹窗即置 `plainKey=null` 销毁明文（预演"不进 Pinia/localStorage/日志"约束）。Server URL 行、配置片段、`/docs`、`/openapi.json` 四个复制点均经 `devCopy()`（clipboard API + execCommand 降级）出 toast 反馈；复制片段输出完整 JSON（含占位符或已填入值）。状态提示行"MCP Server 计划在 Stage 4 上线，片段可先复制备用"已就位。
+- ③ API 文档链接卡：`/docs`（Swagger UI）与 `/openapi.json` 两行卡 + 各自复制按钮，尾注鉴权说明 `Authorization: Bearer <API Key>`。
+
+**与原型的偏差点**：
+
+- 侧栏脚注整行同步为「MVP6 Stage 0 交互原型」（任务清单只要求改版本号，一并改文案避免残留 MVP3 字样）；启动欢迎 anno 文案同步为 MVP6 流程提示。
+- MCP 配置片段采用 Claude Desktop/Cursor 通用 http 形态 `{mcpServers:{'kb-saas':{type:'http',url,headers:{Authorization}}}}`，Stage 4 实现时按真实字段校准。
+- 吊销语义取"填入来源被吊销即回占位"：若片段填入的是 B 而吊销的是 A（B 仍活跃），片段保持填入 B——与契约"若无其他活跃 Key 回占位态"一致；明文来源只有最近一次生成的那把，不缓存多把明文（与 D8"不回显旧令牌"同向）。
+- 模拟 Key 格式 `kb_` + 32 位 hex，仅原型演示用。
+
+**自测结论**：结构校验（node 脚本）20 项全过——title/脚注/nav/TITLES/go 数组/视图块/三个弹窗/占位符文案/JS 函数/无 localStorage 引用，div 平衡 315/315，script 语法编译通过。交互流 smoke（vm 模拟 DOM，45 项断言）全过：登录守卫（未登录/登出后 `go('dev')` 落回登录页）→ 空态 → 生成（默认名/默认只读/读写）→ 成功弹窗（明文完整+复制）→ 三复制点内容正确 → 关闭销毁明文 → 行渲染（从未/读写/活跃/吊销按钮）→ 吊销（文案/已吊销/无按钮）→ 片段占位↔填入两分支往返 → 空名称拦截。测试计划第 1~6 项逻辑分支已全部覆盖；浏览器人工走查（第 7 项 nav 高亮/剪贴板实测）留给主窗口走查。
