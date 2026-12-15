@@ -20,27 +20,30 @@
 ## 任务清单（checkbox）
 
 ### pytest 全量回归
-- [ ] 全量跑测并记录数量（既有 unit + integration 全绿；预期含 MVP6 新增：test_discovery、test_rate_limit_headers、test_api_keys、test_mcp_server、test_query_job）；
-- [ ] 专项回归核对清单：429 头族不破限流语义（回滚计数）；JWT 与 PAT 并存不互扰；SSE 契约（事件序列）与 Web 前端走查一致；MCP tools/list 恰好 4 工具、无删除工具；静态发现层三文件 Content-Type 正确。
+- [x] 全量跑测并记录数量（既有 unit + integration 全绿；预期含 MVP6 新增：test_discovery、test_rate_limit_headers、test_api_keys、test_mcp_server、test_query_job）；
+- [x] 专项回归核对清单：429 头族不破限流语义（回滚计数）；JWT 与 PAT 并存不互扰；SSE 契约（事件序列）与 Web 前端走查一致；MCP tools/list 恰好 4 工具、无删除工具；静态发现层三文件 Content-Type 正确。
 
 ### smoke 7 步（固化进 `scripts/smoke_mvp6.sh`，保留既有 smoke.sh 不回归）
-- [ ] **步骤 1** `GET /health` → 200；
-- [ ] **步骤 2** 静态发现层：`/llms.txt`、`/robots.txt`、`/sitemap.xml`、`/docs`、`/openapi.json` 全 200 且 Content-Type 正确；未知路径 404（假 200 复查）；
-- [ ] **步骤 3** REST 闭环（复用 check_stage5_e2e.py）：注册/登录 → 建库 → 上传 → 轮询就绪；
-- [ ] **步骤 4** SSE 问答：提问 → 回答含引用 → 会话历史完整；
-- [ ] **步骤 5** PAT 链路：创建只读 Key → `curl -H "Authorization: Bearer kb_..."` 列库/查询 200 → 只读调写端点 403 INSUFFICIENT_SCOPE → 吊销后 401；
-- [ ] **步骤 6** MCP 链路：`POST /mcp` 握手 initialize → tools/list = 4 工具 → 读写 PAT 调 kb_query 成功返回带引用答案；
-- [ ] **步骤 7** 异步 job：`POST /kb/{id}/query/job` → 202 → 轮询至 completed → answer 完整 → 清理资源（删文档/删库）；
-- [ ] 每步失败即退出非零（沿用 smoke.sh 的 `set -euo pipefail` 惯例）。
+- [x] **步骤 1** `GET /health` → 200；
+- [x] **步骤 2** 静态发现层：`/llms.txt`、`/robots.txt`、`/sitemap.xml`、`/docs`、`/openapi.json` 全 200 且 Content-Type 正确；未知路径 404（假 200 复查）；
+- [x] **步骤 3** REST 闭环（复用 check_stage5_e2e.py）：注册/登录 → 建库 → 上传 → 轮询就绪；
+- [x] **步骤 4** SSE 问答：提问 → 回答含引用 → 会话历史完整；
+- [x] **步骤 5** PAT 链路：创建只读 Key → `curl -H "Authorization: Bearer kb_..."` 列库/查询 200 → 只读调写端点 403 INSUFFICIENT_SCOPE → 吊销后 401；
+- [x] **步骤 6** MCP 链路：`POST /mcp` 握手 initialize → tools/list = 4 工具 → 读写 PAT 调 kb_query 成功返回带引用答案；
+- [x] **步骤 7** 异步 job：`POST /kb/{id}/query/job` → 202 → 轮询至 completed → answer 完整 → 清理资源（删文档/删库）；
+- [x] 每步失败即退出非零（沿用 smoke.sh 的 `set -euo pipefail` 惯例）。
 
 ### 公网 ax audit
+
+> 用户决策（2026-12-15）：暂不部署公网，本节四项全部标记遗留（对比表与部署前置详见《MVP6最终报告.md》§4/§6）。
+
 - [ ] 部署公网（域名 + HTTPS），确认 `SITE_PUBLIC_URL`、CORS、`APP_ENV=prod` 就绪；
 - [ ] `npx ax@0.20 audit <公网URL>` 首扫记录为**基线**（预估 <40——若历史上有公网部署记录可用其历史扫描为对比基线，否则以首扫为准）；
 - [ ] 输出前后对比表：四层逐项分数 + 总分（模板见最终报告）；
 - [ ] 对未达标项（尤其 Usability 层 Agent 实用项）逐条回溯到 stage 文档的验收标准，能修即修、修不了的进 Backlog。
 
 ### CI 门禁样例
-- [ ] 提供 GitHub Actions 门禁样例（写入最终报告 + `.github/workflows/agent-readiness.yml`，若仓库未启用 CI 则仅落样例文件并注明）：
+- [x] 提供 GitHub Actions 门禁样例（写入最终报告 + `.github/workflows/agent-readiness.yml`，若仓库未启用 CI 则仅落样例文件并注明）：
 ```yaml
 name: agent-readiness
 on:
@@ -60,9 +63,9 @@ jobs:
 （`--min-score` 值进 repo variable `AX_MIN_SCORE`，随评分提升调高；exit code 非零即门禁失败。）
 
 ### 最终报告
-- [ ] 按《MVP6最终报告.md》模板成稿（模板见下）；
-- [ ] 同步更新：各 stage 文档的「实现记录」回填；`docs/待解决问题.md` 相关条目（§2.1 已在 Stage 6 关闭）核对；
-- [ ] 整体 code review（执行规则：整体完成后统一 review + 最终报告，不分阶段审核）；每个 Stage 已各自单独 commit（执行规则核对）。
+- [x] 按《MVP6最终报告.md》模板成稿（模板见下）——2026-12-15 成稿：`docs/mvp6-stages/MVP6最终报告.md`；
+- [x] 同步更新：各 stage 文档的「实现记录」回填；`docs/待解决问题.md` 相关条目（§2.1 已在 Stage 6 关闭）核对；
+- [x] 整体 code review（执行规则：整体完成后统一 review + 最终报告，不分阶段审核）；每个 Stage 已各自单独 commit（执行规则核对）。
 
 ## 涉及文件
 
@@ -125,7 +128,7 @@ jobs:
 
 ## 实现记录
 
-- **pytest 全量**：（占位——主窗口回填最终数量）
+- **pytest 全量**：124 passed（2026-12-15 全量复验，约 37s，无回归；MVP5 收官基线 82 + MVP6 新增 42——新文件 41 条 + test_query_contract.py 增补 1 条，逐文件明细见《MVP6最终报告.md》§3）
 - **smoke 7 步**（`scripts/smoke_mvp6.sh` 新建；本地 2026-12-15 跑通，BASE=http://localhost:8001，7/7 PASS）：
   - 步骤 1：GET /health → 200；
   - 步骤 2：/llms.txt、/robots.txt（text/plain）、/sitemap.xml（application/xml）、/docs、/openapi.json（含 patBearer 安全方案）全 200；未知路径 → 404 统一 JSON（非 HTML 壳，假 200 复查过）；
