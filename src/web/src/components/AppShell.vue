@@ -5,6 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { useUiStore } from '../stores/ui'
 import { apiBaseUrl } from '../api/client'
+import { kbApi } from '../api/kb'
 import { toast } from '../utils/toast'
 import AppDialog from './AppDialog.vue'
 
@@ -47,7 +48,7 @@ const crumb = computed(() => {
 
 const initial = computed(() => (auth.user?.username ?? '?').charAt(0).toUpperCase())
 
-function go(nav: string) {
+async function go(nav: string) {
   if (nav === 'kbs') {
     router.push('/')
     return
@@ -57,11 +58,18 @@ function go(nav: string) {
     router.push('/developer')
     return
   }
-  if (!ui.selectedKb) {
-    toast('请先从知识库列表选择一个知识库', 'warn')
-    return
+  // 未选库不再拦截提示：自动选中第一个知识库直达（一个库都没有才提示去创建）
+  let kb = ui.selectedKb
+  if (!kb) {
+    const list = await kbApi.list().catch(() => [])
+    if (!list.length) {
+      toast('请先创建一个知识库', 'warn')
+      return
+    }
+    kb = list[0]
+    ui.setKb(kb)
   }
-  router.push(`/kb/${ui.selectedKb.id}/${nav}`)
+  router.push(`/kb/${kb.id}/${nav}`)
 }
 
 function doLogout() {

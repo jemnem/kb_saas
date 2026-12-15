@@ -19,7 +19,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { graphApi, type GraphData } from '../api/graph'
 import { documentsApi, type DocListItem } from '../api/documents'
-import { kbApi } from '../api/kb'
+import { kbApi, type KB } from '../api/kb'
 import { useUiStore } from '../stores/ui'
 import { friendlyMessage } from '../utils/errors'
 import { toast } from '../utils/toast'
@@ -83,6 +83,7 @@ type PanelData = PanelNode | PanelEdge
 
 const MAX_NODES = 300 // 画布节点上限（超过提示缩小范围）
 const OVERVIEW_LIMIT = 10 // 总览实体数（展现规则定稿：默认按复合权重 Top 10）
+const PICK_MIN_PX = 12 // 节点点击热区下限（屏幕像素）：渲染半径再小也保底 24×24px 可点目标
 const ZOOM_MIN = 0.35
 const ZOOM_MAX = 2.6
 
@@ -101,7 +102,8 @@ const PAL = {
 const route = useRoute()
 const router = useRouter()
 const ui = useUiStore()
-const kbId = String(route.params.kbId)
+// kbId 用 ref：切库只换路由参数（同组件实例不重建），watch 里全量复位后重载
+const kbId = ref(String(route.params.kbId))
 
 const focusLabel = ref(route.query.focus ? String(route.query.focus) : '')
 const fromChat = route.query.from === 'chat'
@@ -110,7 +112,7 @@ const showBack = computed(() => fromChat && focusLabel.value !== '' && !backDism
 
 function backToChat() {
   // 携带 restore 标记：Chat 页凭它读取 sessionStorage 面板快照，重开来源面板并定位条目
-  router.push({ name: 'chat', params: { kbId }, query: { restore: '1' } })
+  router.push({ name: 'chat', params: { kbId: kbId.value }, query: { restore: '1' } })
 }
 
 // ---------- 响应式 UI 状态 ----------
@@ -286,7 +288,8 @@ function pickNode(p: { x: number; y: number }): CanvasNode | null {
     const n = nodes[i]
     if (!nodeVisible(n)) continue
     const s = w2s(n)
-    if (Math.hypot(p.x - s.x, p.y - s.y) < n.r * cam.k + 9) return n
+    // 热区独立于渲染尺寸：max(12, 渲染半径) 屏幕像素，缩小后仍可点中
+    if (Math.hypot(p.x - s.x, p.y - s.y) < Math.max(PICK_MIN_PX, n.r * cam.k)) return n
   }
   return null
 }
@@ -609,8 +612,9 @@ function mergeGraph(data: GraphData, seed: CanvasNode | null): { addedNodes: num
       filePath: raw.file_path ?? '',
       degree: deg,
       boundary: raw.boundary === true,
-      // 星形外接半径：旧圆形的 ~0.6（10→6、18→11、3.2→1.9），sqrt 收敛防爆
-      r: 6 + Math.min(11, 1.9 * Math.sqrt(deg)),
+      // 星形外接半径：整体缩档 ×0.7（10→4.2、18→7.7、3.2→1.33，即旧圆形 ~0.42），sqrt 收敛防爆；
+      // 点击热区与渲染解耦（pickNode 保底 12px），缩小不损失可用性
+      r: 4.2 + Math.min(7.7, 1.33 * Math.sqrt(deg)),
       x,
       y,
       vx: 0,
@@ -722,15 +726,25 @@ function clearSelection() {
 
 // ---------- 展开邻居 / 搜索定位 ----------
 
-/** 展开层级（走查增强 #2：热点实体可控连接长度，默认 3 层，工具栏可调 1/2/3）。
+/** 展开层级（走查增强 #2：热点实体可控连接长度，默认 2 层，工具栏可调 1/2/3）。
  *  **含目标计数**（2026-12-14 定稿）：N 层 = 目标实体 + N-1 跳邻居；
- *  1 层 = 只看目标本身。引擎接口按跳数取（最小 1），故请求跳数 = max(1, N-1)，
- *  N=1 时拿到结果后再剥掉邻居（stripToHops）。
+ *  1 层 = 只看目标本身（聚焦工具）。引擎接口按跳数取（最小 1），故请求跳数 =
+ *  max(1, N-1)，N=1 时拿到结果后再剥掉邻居（stripToHops）。
+ *  默认 2 层（2026-12-15 定稿）：逐层点开为主路径——点谁展开谁的直接邻居
+ *  （点 A → B1-B5，点 B1 → C11-C15），每步增量小、每层内容完整；depth≥2 的
+ *  多层展开是配额采样（每邻居最多 8 个后代），一次开多层易把采样误读成全貌，
+ *  3 层留给用户按需切换。
  *  层级同时是画面筛选器：变更时以原点为根 BFS 重算可见范围。
  *  每次展开另有接口节点数上限（EXPAND_LIMIT）、每邻居后代配额（后端分流）
  *  与画布 300 上限多重收敛。 */
-const expandDepth = ref<1 | 2 | 3>(3)
+const expandDepth = ref<1 | 2 | 3>(2)
 const EXPAND_LIMIT = 120
+/** 展开分批档位：首展 40 防一次性铺满画面，继续展开递增取增量。后端 limit 是
+ *  全局 TopN 非游标——固定 limit 重复展开只会拿到同一批子集，递增才有新邻居 */
+const EXPAND_BATCH = [40, 100, 200] as const
+const expandOriginId = ref<string | null>(null) // 分批上下文：最近一次面板展开的对象
+let expandBatch = 0 // 命中 EXPAND_BATCH 的档位
+const canExpandMore = ref(false) // 最近一次展开仍有未加载存量 → 详情面板出「继续展开」
 
 /** 请求跳数：N 层含目标 → N-1 跳，引擎最小 1 */
 const expandHops = computed<1 | 2 | 3>(() => Math.max(1, expandDepth.value - 1) as 1 | 2 | 3)
@@ -738,7 +752,8 @@ const expandHops = computed<1 | 2 | 3>(() => Math.max(1, expandDepth.value - 1) 
 /** 把接口返回裁到「含目标 N 层」口径（仅 N=1 实际生效——引擎按跳数返回，N≥2 时已满足） */
 function stripToHops(data: GraphData, label: string): GraphData {
   if (expandDepth.value - 1 >= 1) return data
-  return { ...data, nodes: data.nodes.filter((n) => n.id === label), edges: [] }
+  // 裁剪是展示口径不是加载截断：清掉截断标记，避免误出「继续展开」入口
+  return { ...data, nodes: data.nodes.filter((n) => n.id === label), edges: [], is_truncated: false }
 }
 
 watch(expandDepth, (d) => {
@@ -760,19 +775,47 @@ async function expandFromNode(n: CanvasNode) {
     toast(`画布节点已达 ${MAX_NODES} 上限，请缩小范围`, 'warn')
     return
   }
+  // 换了展开对象重置批次；同一节点继续展开按 40→100→200 递增取增量
+  if (expandOriginId.value !== n.id) {
+    expandOriginId.value = n.id
+    expandBatch = 0
+  }
+  const limit = EXPAND_BATCH[Math.min(expandBatch, EXPAND_BATCH.length - 1)]
+  const kbAtReq = kbId.value
   let data: GraphData
   try {
-    data = stripToHops(await graphApi.expand(kbId, n.id, expandHops.value, EXPAND_LIMIT), n.id)
+    data = stripToHops(await graphApi.expand(kbId.value, n.id, expandHops.value, limit), n.id)
   } catch (err) {
     toast(friendlyMessage(err), 'err')
     return
   }
+  if (kbAtReq !== kbId.value) return // 请求期间已切库：旧库展开结果不入画
   const { addedNodes, addedEdges } = mergeGraph(data, n)
   // 记录展开原点并按当前层级重算可见范围：已画出来的第 N+1 层节点会被隐藏
   originId = n.id
   applyDepthFilter()
-  if (!addedNodes && !addedEdges) toast('该实体的邻居已全部加载')
-  else toast(`已展开邻居：画面 ${updateShownCountAndTotal()} 个实体 / 共 ${totalCount.value} 个`)
+  // 分批判定：只有「本批返回数顶满档位」才代表递增 limit 有增量——is_truncated 的
+  // 后端语义是引擎深度边界/配额分流截断，同 depth 递增 limit 拿不到那些节点
+  // （实测 32 实体库 limit 40/100/200 返回同一 21 节点子集且恒 truncated），
+  // 拿它判批会让「继续展开」永远在且点击永远零增量；画布顶满则不再给入口
+  const hasMore = data.nodes.length >= limit && nodes.length < MAX_NODES
+  if (hasMore) expandBatch = Math.min(expandBatch + 1, EXPAND_BATCH.length - 1)
+  canExpandMore.value = hasMore
+  if (addedNodes || addedEdges) {
+    toast(
+      hasMore
+        ? `已展开 ${addedNodes} 个新邻居，仍有存量可「继续展开」`
+        : `已展开邻居：画面 ${updateShownCountAndTotal()} 个实体 / 共 ${totalCount.value} 个`,
+    )
+  } else if (expandDepth.value === 1) {
+    // 1 层视图被 stripToHops 裁到只剩目标：不加节点是展示口径，明确说清不是没反应
+    toast('1 层视图只显示目标本身，切到 2/3 层可展开邻居', 'warn')
+  } else if (hasMore) {
+    // 本批返回的邻居已全部在画面上：递增 limit 再请求才有增量（全局 TopN 非游标）
+    toast('该实体的邻居还有存量，点「继续展开」加载下一批', 'warn')
+  } else {
+    toast('该实体的邻居已全部加载')
+  }
 }
 
 /** 展开提示里的「画面 N 个」用筛选后的可见数 */
@@ -790,24 +833,16 @@ async function locateEntity(label: string, isolated = false) {
     return
   }
   const before = byId.has(label)
+  const kbAtReq = kbId.value
   let data: GraphData
   try {
-    data = stripToHops(await graphApi.expand(kbId, label, expandHops.value, EXPAND_LIMIT), label)
+    data = stripToHops(await graphApi.expand(kbId.value, label, expandHops.value, EXPAND_LIMIT), label)
   } catch (err) {
     toast(friendlyMessage(err), 'err')
     return
   }
-  if (isolated) {
-    nodes.length = 0
-    byId.clear()
-    edges.length = 0
-    edgeKeys.clear()
-    originId = null
-    depthHidden.clear()
-    sel = null
-    neighbors = new Set<string>()
-    panel.value = null
-  }
+  if (kbAtReq !== kbId.value) return // 请求期间已切库：旧库定位结果不入画
+  if (isolated) resetCanvasData() // 溯源隔离视图：清掉总览残留，只画目标 + 当前层级关联实体
   mergeGraph(data, null)
   if (isolated) {
     precomputeLayout()
@@ -820,10 +855,13 @@ async function locateEntity(label: string, isolated = false) {
     else selectNode(label, { focus: true, pulse: true })
     return
   }
-  // 定位成功即成为新的展开原点：以它为根按当前层数重筛画面
+  // 定位成功即成为新的展开原点：以它为根按当前层数重筛画面。
+  // 定位是独立展开入口（EXPAND_LIMIT 一次到位），分批上下文作废，面板再展开从头计批
   originId = label
   applyDepthFilter()
   syncStats(data)
+  expandOriginId.value = null
+  canExpandMore.value = false
   selectNode(label, { focus: true, pulse: true })
   if (!before) toast(`已定位「${label}」：画面 ${shownCount.value} 个实体`)
 }
@@ -832,7 +870,7 @@ async function locateEntity(label: string, isolated = false) {
 async function focusFromRoute() {
   const q = focusLabel.value
   try {
-    const res = await graphApi.search(kbId, q, 5)
+    const res = await graphApi.search(kbId.value, q, 5)
     const labels = res.labels ?? []
     const target = labels.find((l) => l === q) ?? labels[0]
     if (!target) {
@@ -870,7 +908,7 @@ async function runSearch(q: string) {
   const seq0 = ++searchSeq
   searchLoading.value = true
   try {
-    const res = await graphApi.search(kbId, q)
+    const res = await graphApi.search(kbId.value, q)
     if (seq0 !== searchSeq) return // 只采纳最后一次输入的结果
     searchResults.value = res.labels ?? []
   } catch (err) {
@@ -1318,11 +1356,10 @@ function loop(ts: number) {
 
 // ---------- 数据加载 ----------
 
-async function ensureKb() {
-  if (ui.selectedKb?.id === kbId) return
+async function ensureKb(list?: KB[]) {
+  if (ui.selectedKb?.id === kbId.value) return
   try {
-    const list = await kbApi.list()
-    const kb = list.find((k) => k.id === kbId)
+    const kb = (list ?? (await kbApi.list())).find((k) => k.id === kbId.value)
     if (kb) ui.setKb(kb)
   } catch {
     // 面包屑兜底失败不阻断图谱页
@@ -1334,8 +1371,10 @@ const docFilter = ref('')
 const docOptions = ref<DocListItem[]>([])
 
 async function loadDocOptions() {
+  const kbAtReq = kbId.value
   try {
-    const list = await documentsApi.list(kbId)
+    const list = await documentsApi.list(kbId.value)
+    if (kbAtReq !== kbId.value) return // 请求期间已切库：旧库文档下拉作废
     docOptions.value = list.filter((d) => d.file_path) // 无路径的文档无法匹配实体 file_path，不进下拉
   } catch {
     docOptions.value = [] // 静默降级：下拉只有「全部实体」
@@ -1353,6 +1392,13 @@ function resetCanvasData() {
   sel = null
   neighbors = new Set<string>()
   panel.value = null
+  pulse = null
+  hoverNode = null
+  hoverEdge = null
+  // 分批展开上下文一并作废，避免残留「继续展开」指向已清空的节点
+  expandOriginId.value = null
+  expandBatch = 0
+  canExpandMore.value = false
 }
 
 /** 绘制一批总览数据：清场 → 合并 → 预收敛 → 静止居中 */
@@ -1366,10 +1412,12 @@ function renderOverviewData(data: GraphData) {
 }
 
 async function loadOverview(initial = false) {
+  const kbAtReq = kbId.value
   loading.value = true
   errorMsg.value = null
   try {
-    const data = await graphApi.overview(kbId, OVERVIEW_LIMIT)
+    const data = await graphApi.overview(kbId.value, OVERVIEW_LIMIT)
+    if (kbAtReq !== kbId.value) return // 请求期间已切库：旧库总览作废
     loading.value = false
     if (!data.nodes.length) {
       emptyState.value = true
@@ -1385,6 +1433,7 @@ async function loadOverview(initial = false) {
     }
     renderOverviewData(data)
   } catch (err) {
+    if (kbAtReq !== kbId.value) return // 旧库请求失败也不再污染新库错误态
     loading.value = false
     errorMsg.value = friendlyMessage(err)
   }
@@ -1392,10 +1441,12 @@ async function loadOverview(initial = false) {
 
 /** 按文档入口重载总览：doc 精确匹配 + 跨文档边界邻居（后端定稿口径），不走 ?focus= */
 async function loadDocOverview() {
+  const kbAtReq = kbId.value
   loading.value = true
   errorMsg.value = null
   try {
-    const data = await graphApi.overview(kbId, OVERVIEW_LIMIT, docFilter.value)
+    const data = await graphApi.overview(kbId.value, OVERVIEW_LIMIT, docFilter.value)
+    if (kbAtReq !== kbId.value) return // 请求期间已切库：旧库文档视图作废
     loading.value = false
     if (!data.nodes.length) {
       emptyState.value = true
@@ -1405,6 +1456,7 @@ async function loadDocOverview() {
     }
     renderOverviewData(data)
   } catch (err) {
+    if (kbAtReq !== kbId.value) return // 旧库请求失败也不再污染新库错误态
     loading.value = false
     errorMsg.value = friendlyMessage(err)
   }
@@ -1415,6 +1467,65 @@ function onDocChange(ev: Event) {
   void (docFilter.value ? loadDocOverview() : loadOverview())
 }
 
+// ---------- 知识库切换（走查定稿：顶部下拉 + 默认自动选择 + 全量复位重载） ----------
+
+const kbOptions = ref<KB[]>([])
+
+/** 拉知识库下拉选项；kbId 无效（知识库已删除 / 手输链接）时自动落到第一个知识库 */
+async function ensureValidKb(): Promise<KB[]> {
+  try {
+    const list = await kbApi.list()
+    kbOptions.value = list
+    if (list.length && !list.some((k) => k.id === kbId.value)) {
+      // replace 不留无效地址；先改本地 kbId 再 replace——watch 的同值判断会跳过，避免双重加载。
+      // 原 ?focus= 溯源指向无效库，一并作废
+      kbId.value = list[0].id
+      focusLabel.value = ''
+      void router.replace({ name: 'graph', params: { kbId: kbId.value } })
+    }
+    return list
+  } catch {
+    return [] // 列表拉取失败不阻断：overview 自会给出错误态
+  }
+}
+
+/** 切库重载：同组件路由参数变化不会重建实例，全量复位画布/面板/搜索/doc 状态后重拉总览 */
+async function reloadForKb() {
+  resetCanvasData()
+  alpha = 0
+  camTarget = null
+  cam = { tx: cssW / 2, ty: cssH / 2, k: 1 }
+  searchOpen.value = false
+  searchQuery.value = ''
+  searchResults.value = []
+  docFilter.value = ''
+  errorMsg.value = null
+  emptyState.value = false
+  shownCount.value = 0
+  totalCount.value = 0
+  focusLabel.value = '' // 溯源胶囊属于旧库，切库即失效
+  void ensureKb() // 顶栏面包屑跟随新库
+  void loadDocOptions()
+  await loadOverview()
+}
+
+function onKbChange(ev: Event) {
+  const id = (ev.target as HTMLSelectElement).value
+  if (!id || id === kbId.value) return
+  // 溯源 query（focus/from）只对旧库有意义，切库不携带
+  void router.push({ name: 'graph', params: { kbId: id } })
+}
+
+watch(
+  () => route.params.kbId,
+  (id) => {
+    const next = String(id ?? '')
+    if (!next || next === kbId.value) return
+    kbId.value = next
+    void reloadForKb()
+  },
+)
+
 onMounted(async () => {
   const canvas = canvasEl.value
   ctx = canvas?.getContext('2d') ?? null
@@ -1422,7 +1533,9 @@ onMounted(async () => {
   resizeCanvas()
   bindEvents()
   rafId = requestAnimationFrame(loop)
-  void ensureKb()
+  // 先校验 kbId（无效时自动落到第一个知识库），再发起任何按库取数的请求
+  const kbList = await ensureValidKb()
+  void ensureKb(kbList.length ? kbList : undefined)
   void loadDocOptions() // 文档下拉与总览并行加载，失败静默降级
   await loadOverview(true)
 })
@@ -1475,6 +1588,10 @@ onBeforeUnmount(() => {
 
     <!-- 工具栏 -->
     <div class="graph-toolbar">
+      <!-- 知识库切换：切库走路由参数，watch 里全量复位后重载 -->
+      <select class="gt-select" :value="kbId" title="切换知识库" @change="onKbChange">
+        <option v-for="k in kbOptions" :key="k.id" :value="k.id">{{ k.name }}</option>
+      </select>
       <!-- 按文档入口（定稿）：首项「全部实体」= 权重总览；选项为文档路径 -->
       <select class="gt-select" :value="docFilter" title="按文档过滤图谱" @change="onDocChange">
         <option value="">全部实体</option>
@@ -1577,6 +1694,14 @@ onBeforeUnmount(() => {
           <span class="gp-rel-text">{{ r.dir }}</span>
         </div>
         <button class="gp-expand" @click="expandFromPanel">⊕ 展开邻居（按需加载）</button>
+        <!-- 分批展开：上一批被截断且画布未顶满时给出继续入口，重复点击幂等（按 id 去重） -->
+        <button
+          v-if="canExpandMore && panel.id === expandOriginId"
+          class="gp-expand"
+          @click="expandFromPanel"
+        >
+          ⊕ 继续展开更多邻居（下一批）
+        </button>
       </template>
       <template v-else-if="panel && panel.kind === 'edge'">
         <div class="gp-title">{{ panel.keywords || '关系' }}</div>
