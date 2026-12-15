@@ -374,6 +374,72 @@
   background: rgba(159, 208, 255, 0.18);
   border-color: rgba(159, 208, 255, 0.55);
 }
+/* 关联实体标题行：标题 + Top 10 / 自定义条数分段控件（按关联度截断，不全量铺开） */
+.gp-sub-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  padding-top: 12px;
+  margin: 16px 0 8px;
+}
+.gp-sub-row .gp-sub {
+  margin: 0;
+  border: none;
+  padding: 0;
+}
+.gp-topn {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  padding: 2px;
+}
+.gp-topn button {
+  padding: 2px 7px;
+  font-size: 11px;
+  font-family: inherit;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  color: rgba(255, 255, 255, 0.55);
+  border-radius: 4px;
+  transition: 0.12s;
+}
+.gp-topn button.active {
+  background: var(--brand);
+  color: #fff;
+}
+.gp-topn-n {
+  width: 44px;
+  padding: 2px 5px;
+  font-size: 11px;
+  font-family: inherit;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.09);
+  color: #fff;
+  outline: none;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+.gp-topn-n::-webkit-outer-spin-button,
+.gp-topn-n::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.gp-topn-n:focus {
+  border-color: var(--brand);
+}
+/* 关联截断提示（Top N 小于总数时） */
+.gp-rel-more {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.4);
+  padding: 6px 10px 0;
+}
 .gp-expand {
   width: 100%;
   margin-top: 16px;

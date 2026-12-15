@@ -31,6 +31,7 @@ interface CanvasNode {
   description: string
   filePath: string
   degree: number
+  bw: number // 影响面（branch_weight：二跳内可达实体数，与总览排序同口径）
   boundary: boolean // doc 模式：来自其他文档的边界实体（暗态渲染）
   r: number // 星形外接半径（基础档）
   x: number
@@ -63,7 +64,7 @@ interface PanelNode {
   boundary: boolean
   description: string
   filePath: string
-  rels: { edgeIndex: number; keywords: string; otherId: string; otherLabel: string }[]
+  rels: { edgeIndex: number; keywords: string; weight: number | null; otherId: string; otherLabel: string }[]
 }
 
 interface PanelEdge {
@@ -124,6 +125,30 @@ const emptyState = ref(false)
 const panel = ref<PanelData | null>(null)
 const descFull = ref(false) // 走查增强 #3：详情描述默认收起，切换选中项时复位
 watch(panel, () => (descFull.value = false))
+// 关联实体展示档位：Top 10（默认）/ 自定义条数，跨实体保持；列表按关联度排序后截断
+const relTopMode = ref<'top' | 'custom'>('top')
+const relCustomN = ref(5)
+
+/** 关联实体按关联度排序：对端影响面（branch_weight，与总览同口径）→ 边权重 → 对端度数 → 名称稳定兜底 */
+const panelRels = computed(() => {
+  const p = panel.value
+  if (!p || p.kind !== 'node') return []
+  const list = [...p.rels]
+  list.sort((a, b) => {
+    const oa = byId.get(a.otherId)
+    const ob = byId.get(b.otherId)
+    const bw = (ob?.bw ?? 0) - (oa?.bw ?? 0)
+    if (bw) return bw
+    const w = (b.weight ?? 0) - (a.weight ?? 0)
+    if (w) return w
+    const dg = (ob?.degree ?? 0) - (oa?.degree ?? 0)
+    if (dg) return dg
+    return a.otherLabel.localeCompare(b.otherLabel)
+  })
+  const n = relTopMode.value === 'top' ? 10 : Math.max(1, Math.min(99, Math.floor(relCustomN.value) || 1))
+  return list.slice(0, n)
+})
+const panelRelsTotal = computed(() => (panel.value && panel.value.kind === 'node' ? panel.value.rels.length : 0))
 // 可见数统计：不落展示条，只喂展开/定位 toast（「画面 N 个实体 / 共 M 个」）
 const shownCount = ref(0)
 const totalCount = ref(0)
@@ -614,6 +639,7 @@ function mergeGraph(data: GraphData, seed: CanvasNode | null): { addedNodes: num
       description: raw.description ?? '',
       filePath: raw.file_path ?? '',
       degree: deg,
+      bw: raw.branch_weight ?? 0,
       boundary: raw.boundary === true,
       // 星形外接半径：整体缩档 ×0.7（10→4.2、18→7.7、3.2→1.33，即旧圆形 ~0.42），sqrt 收敛防爆；
       // 点击热区与渲染解耦（pickNode 保底 12px），缩小不损失可用性
@@ -686,6 +712,7 @@ function selectNode(id: string, opts: { focus?: boolean; pulse?: boolean } = {})
       return {
         edgeIndex: x.i,
         keywords: x.e.keywords,
+        weight: x.e.weight,
         otherId,
         otherLabel,
       }
@@ -1692,9 +1719,23 @@ onBeforeUnmount(() => {
           <span class="gp-k">来源文档</span>
           <span class="gp-v gp-mono">{{ panel.filePath || '未知' }}</span>
         </div>
-        <div class="gp-sub">关联实体（{{ panel.rels.length }}）</div>
+        <div class="gp-sub-row">
+          <span class="gp-sub">关联实体（{{ panelRelsTotal }}）</span>
+          <div class="gp-topn" title="按关联度排序取前 N 条展示">
+            <button :class="{ active: relTopMode === 'top' }" @click="relTopMode = 'top'">Top 10</button>
+            <button :class="{ active: relTopMode === 'custom' }" @click="relTopMode = 'custom'">自定义</button>
+            <input
+              v-if="relTopMode === 'custom'"
+              v-model.number="relCustomN"
+              class="gp-topn-n"
+              type="number"
+              min="1"
+              max="99"
+            />
+          </div>
+        </div>
         <div
-          v-for="r in panel.rels"
+          v-for="r in panelRels"
           :key="r.edgeIndex"
           class="gp-rel"
         >
@@ -1708,6 +1749,9 @@ onBeforeUnmount(() => {
             连线
           </button>
           <span class="gp-rel-go" aria-hidden="true">›</span>
+        </div>
+        <div v-if="panelRelsTotal > panelRels.length" class="gp-rel-more">
+          已按关联度取前 {{ panelRels.length }} 条，共 {{ panelRelsTotal }} 条
         </div>
         <button class="gp-expand" @click="expandFromPanel">⊕ 展开邻居（按需加载）</button>
         <!-- 分批展开：上一批被截断且画布未顶满时给出继续入口，重复点击幂等（按 id 去重） -->
