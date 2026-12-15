@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from app.auth.deps import CurrentUser, TenantScope, current_user, require_role, tenant_workspace
 from app.database import get_pool
 from app.deps import get_registry
+from app.errors import err_responses
 from app.rag_registry import RagRegistry
 from app.services import kb_service
 
@@ -40,7 +41,12 @@ class KBOut(BaseModel):
 # ---------- 接口 ----------
 
 
-@router.post("", response_model=KBOut, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    response_model=KBOut,
+    status_code=status.HTTP_201_CREATED,
+    responses=err_responses(400, 401, 403, 409, 422),
+)
 async def create_kb(
     body: KBCreateIn,
     user: CurrentUser = Depends(require_role("admin")),
@@ -52,7 +58,7 @@ async def create_kb(
     return KBOut(id=str(kb["id"]), name=kb["name"], created_at=kb["created_at"])
 
 
-@router.get("", response_model=list[KBOut])
+@router.get("", response_model=list[KBOut], responses=err_responses(401))
 async def list_kbs(user: CurrentUser = Depends(current_user)) -> list[KBOut]:
     """列出当前租户的全部知识库（按创建时间正序）。"""
     rows = await kb_service.list_kbs(get_pool(), tenant_id=user.tenant_id)
@@ -62,7 +68,11 @@ async def list_kbs(user: CurrentUser = Depends(current_user)) -> list[KBOut]:
     ]
 
 
-@router.delete("/{kb_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{kb_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=err_responses(401, 403, 404),
+)
 async def delete_kb(
     scope: TenantScope = Depends(tenant_workspace),
     _admin: CurrentUser = Depends(require_role("admin")),

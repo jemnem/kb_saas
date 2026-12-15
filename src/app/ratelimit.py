@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import asyncpg
 
 from app.errors import RateLimitError
@@ -32,16 +34,24 @@ async def enforce_rate_limit(
                 VALUES ($1, $2, date_trunc('minute', now()), 1)
                 ON CONFLICT (tenant_id, kind, window_start)
                 DO UPDATE SET count = rate_limit_window.count + 1
-                RETURNING count
+                RETURNING count, window_start
                 """,
                 tenant_id,
                 kind,
             )
             count = row["count"]
             if count > per_minute:
-                # 事务回滚：本次自增一并撤销，计数与放行严格一致
+                # 被拒请求随事务回滚撤销计数（不消耗"机会"）；窗口信息必须在
+                # raise（回滚）前算好挂到异常上——回滚后窗口行已不可信。
+                # window_start 是 DB 的 date_trunc('minute', now())，时区 aware，
+                # 与应用 UTC datetime 直接相减不猜时区。
+                elapsed = int(
+                    (datetime.now(UTC) - row["window_start"]).total_seconds()
+                )
                 raise RateLimitError(
-                    f"请求过于频繁，每分钟最多 {per_minute} 次，请稍后再试"
+                    f"请求过于频繁，每分钟最多 {per_minute} 次，请稍后再试",
+                    retry_after=max(0, 60 - elapsed),
+                    limit=per_minute,
                 )
             if count == 1:
                 # 新窗口开始：顺带清掉该租户该类别的过期窗口行

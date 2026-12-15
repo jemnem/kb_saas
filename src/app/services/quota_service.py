@@ -13,7 +13,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, time, timedelta
 
 import asyncpg
 
@@ -63,9 +63,15 @@ async def check_and_consume(
                 kind,
             )
             if total > limit:
-                # 事务回滚：本次自增一并撤销，计数与放行严格一致
+                # 被拒请求随事务回滚撤销自增，计数与放行严格一致。retry_after
+                # 用距次日 00:00（本地时区）秒数：与 usage_counter.day =
+                # date.today() 同源，"明天再试"与计数翻转严格对齐（文档 D10 口径）。
+                midnight = datetime.combine(date.today() + timedelta(days=1), time.min)
+                retry_after = max(0, int((midnight - datetime.now()).total_seconds()))
                 raise RateLimitError(
-                    f"今日{_KIND_LABEL[kind]}次数已达上限（{limit} 次），请明天再试"
+                    f"今日{_KIND_LABEL[kind]}次数已达上限（{limit} 次），请明天再试",
+                    retry_after=retry_after,
+                    limit=limit,
                 )
 
     logger.info(

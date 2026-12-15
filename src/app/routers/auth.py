@@ -26,7 +26,7 @@ from app.auth.jwt import (
 )
 from app.config import settings
 from app.database import get_pool
-from app.errors import UnauthorizedError
+from app.errors import UnauthorizedError, err_responses
 from app.logging import get_logger
 from app.repos import user_repo
 from app.security import password_hasher
@@ -128,7 +128,11 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-@router.post("/email/code", response_model=EmailCodeOut)
+@router.post(
+    "/email/code",
+    response_model=EmailCodeOut,
+    responses=err_responses(422, 429),
+)
 async def request_email_code(body: EmailCodeIn, request: Request) -> EmailCodeOut:
     """发送注册验证码。
 
@@ -141,7 +145,12 @@ async def request_email_code(body: EmailCodeIn, request: Request) -> EmailCodeOu
     return EmailCodeOut(message=email_code_service.MSG_CODE_SENT)
 
 
-@router.post("/register", response_model=TokenPairOut, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/register",
+    response_model=TokenPairOut,
+    status_code=status.HTTP_201_CREATED,
+    responses=err_responses(400, 409, 422),
+)
 async def register(body: RegisterIn, response: Response) -> TokenPairOut:
     """验证码注册（成功即登录）：消费验证码 + 建租户 + 建用户同事务。
 
@@ -161,7 +170,11 @@ async def register(body: RegisterIn, response: Response) -> TokenPairOut:
     return tokens
 
 
-@router.post("/password/reset/code", response_model=EmailCodeOut)
+@router.post(
+    "/password/reset/code",
+    response_model=EmailCodeOut,
+    responses=err_responses(422, 429),
+)
 async def request_password_reset_code(body: EmailCodeIn, request: Request) -> EmailCodeOut:
     """发送密码重置验证码（MVP5）。
 
@@ -174,7 +187,11 @@ async def request_password_reset_code(body: EmailCodeIn, request: Request) -> Em
     return EmailCodeOut(message=email_code_service.MSG_RESET_CODE_SENT)
 
 
-@router.post("/password/reset", response_model=TokenPairOut)
+@router.post(
+    "/password/reset",
+    response_model=TokenPairOut,
+    responses=err_responses(400, 422),
+)
 async def reset_password(body: PasswordResetIn, response: Response) -> TokenPairOut:
     """验证码重置密码（MVP5）：成功 = 消费码 + 改密码 + 吊销全部旧会话（同事务）。
 
@@ -193,7 +210,7 @@ async def reset_password(body: PasswordResetIn, response: Response) -> TokenPair
     return tokens
 
 
-@router.post("/login", response_model=TokenPairOut)
+@router.post("/login", response_model=TokenPairOut, responses=err_responses(401, 422))
 async def login(body: LoginIn, response: Response) -> TokenPairOut:
     pool = get_pool()
     user = await user_repo.get_user_by_email(pool, body.email.lower())
@@ -208,7 +225,7 @@ async def login(body: LoginIn, response: Response) -> TokenPairOut:
     return tokens
 
 
-@router.post("/refresh", response_model=RefreshedOut)
+@router.post("/refresh", response_model=RefreshedOut, responses=err_responses(401, 422))
 async def refresh(
     request: Request,
     response: Response,
@@ -250,7 +267,7 @@ async def refresh(
     )
 
 
-@router.get("/me", response_model=UserOut)
+@router.get("/me", response_model=UserOut, responses=err_responses(401))
 async def me(user: CurrentUser = Depends(current_user)) -> UserOut:
     return UserOut(
         id=user.id,

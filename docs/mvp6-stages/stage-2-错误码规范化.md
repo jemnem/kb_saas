@@ -106,4 +106,58 @@ pytest（新增 `tests/integration/test_rate_limit_headers.py`，复用现有限
 
 ## 实现记录
 
-（空——执行本 stage 后回填：实际头族取值、pytest 数量、error-codes.md 首版收录清单）
+（2026-12-15 回填）
+
+**实际头族取值（curl 实测，8000 被占故起在 8001，压低配置打爆）**
+
+分钟窗口（RATE_LIMIT_QUERY_PER_MINUTE=1）：
+
+```http
+HTTP/1.1 429 Too Many Requests
+retry-after: 28
+ratelimit-reset: 28
+ratelimit-limit: 1
+ratelimit-remaining: 0
+
+{"code":"RATE_LIMITED","message":"请求过于频繁，每分钟最多 1 次，请稍后再试","requestId":"..."}
+```
+
+日配额（QUOTA_QUERY_PER_DAY=1，本地 12:50:53 CST 触发）：
+
+```http
+HTTP/1.1 429 Too Many Requests
+retry-after: 40147      # 距次日 00:00 本地时区精确吻合（11h09m07s）
+ratelimit-reset: 40147
+ratelimit-limit: 1
+ratelimit-remaining: 0
+
+{"code":"RATE_LIMITED","message":"今日问答次数已达上限（1 次），请明天再试","requestId":"..."}
+```
+
+自愈闭环：按 `Retry-After=28` 等待后重试同一端点 → 200 + 完整 SSE 流
+（meta → token → done），窗口翻转放行。401/404 响应实测无任何限流头。
+
+**pytest**：全量 `93 passed`（基线 88 + 新增 5 条，见
+`tests/integration/test_rate_limit_headers.py`，覆盖测试计划 7 条：分钟窗口
+四头 / 日配额 Retry-After / body 结构回归 / 非 429 无限流头 / 回滚语义 /
+openapi $ref / ErrorEnvelope 字段逐一对照）。
+
+**error-codes.md 首版收录清单**（grep 交叉核对代码全部 code 字符串，无漏网）：
+`BAD_REQUEST` / `UNAUTHORIZED` / `FORBIDDEN` / `NOT_FOUND` / `CONFLICT` /
+`RATE_LIMITED`（含限流头族语义） / `MODEL_CALL_FAILED` / `INTERNAL_ERROR` /
+`VALIDATION_ERROR` / `HTTP_xxx`（动态，404 固定映射 NOT_FOUND，其余生成
+`HTTP_{status}`，如 405）；预留小节 `plan_limit_reached`（403，D10 未实现）。
+
+**偏差点**
+
+1. 422 声明挂在"有入参校验的端点"（body/query 校验）而非字面"全量端点"——
+   无任何可校验参数的端点（GET /auth/me、GET /kb 等）422 不可达，不声明以免
+   文档与实现不符；
+2. 邮件验证码频控（email_code_service）的 429 不在本 stage 两处抛点清单内，
+   未带窗口信息：该类 429 只有 `RateLimit-Remaining: 0`，无 Retry-After/
+   Limit/Reset（error-codes.md 已注明按文案人工退避）；
+3. `rate_limit_headers` 对缺窗口信息的限流只生成有值的头，`RateLimit-Remaining`
+   恒生成（默认 0）；分钟窗口 `retry_after` 加 `max(0, …)` 防 DB/应用时钟小
+   偏差算出负数；
+4. 分钟窗口打满测试用"首次 404 消耗窗口计数"的 trick（enforce 独立事务先提交，
+   后续 404 不回滚它），不烧 LLM；日配额沿用 test_flow 的写账本方式。

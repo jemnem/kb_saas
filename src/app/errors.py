@@ -17,6 +17,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.logging import get_logger, get_request_id, redact
@@ -81,10 +82,49 @@ class ConflictError(AppError):
 
 
 class RateLimitError(AppError):
-    """配额或并发超限，客户端应退避重试。"""
+    """配额或并发超限，客户端应退避重试。
+
+    窗口信息（retry_after/limit/remaining）只走响应头（rate_limit_headers），
+    不进 body——body 结构是冻结契约，details 继续留给非敏感上下文。
+    缺窗口信息的限流抛点（如邮件频控）可以不传，对应头自动省略。
+    """
 
     code = "RATE_LIMITED"
     status = 429
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        details: dict[str, Any] | None = None,
+        retry_after: int | None = None,
+        limit: int | None = None,
+        remaining: int = 0,
+    ) -> None:
+        super().__init__(message, details=details)
+        # retry_after：距可重试的秒数（窗口剩余/距次日 0 点）；None = 不可估
+        self.retry_after = retry_after
+        # limit：命中的上限（per_minute / 当日配额）；None = 抛点没带窗口信息
+        self.limit = limit
+        self.remaining = remaining
+
+
+def rate_limit_headers(exc: RateLimitError) -> dict[str, str]:
+    """RFC RateLimit 头族 + 标准 Retry-After（delta-seconds 整数，不用 HTTP-date）。
+
+    429 随事务回滚抛出，窗口信息必须在 raise 前算好挂在异常上；缺窗口信息的
+    限流只给有值的头，绝不给占位假值。仅限 RateLimitError 分支使用——其他
+    错误挂限流头属于语义污染。
+    """
+    headers: dict[str, str] = {}
+    if exc.retry_after is not None:
+        headers["Retry-After"] = str(int(exc.retry_after))
+        # Reset 默认等于 retry_after：客户端任选其一等待
+        headers["RateLimit-Reset"] = str(int(exc.retry_after))
+    if exc.limit is not None:
+        headers["RateLimit-Limit"] = str(int(exc.limit))
+    headers["RateLimit-Remaining"] = str(exc.remaining)
+    return headers
 
 
 class ModelCallError(AppError):
@@ -96,6 +136,43 @@ class ModelCallError(AppError):
 
 # ---------- 全局异常处理器（Stage 3） ----------
 # 唯一响应结构：{"code", "message", "requestId", "details"}；堆栈只进日志。
+
+
+class ErrorEnvelope(BaseModel):
+    """统一错误结构的 OpenAPI 声明：与异常处理器实际响应体逐字段一致。
+
+    Agent 侧凭 /openapi.json 就能知道每个错误长什么样；字段名漂移由
+    test_rate_limit_headers.py 锁住。
+    """
+
+    code: str
+    message: str
+    requestId: str
+    details: Any | None = None
+
+
+_ERR_DESCRIPTIONS: dict[int, str] = {
+    400: "参数语义非法（BAD_REQUEST）",
+    401: "未登录或令牌无效（UNAUTHORIZED）",
+    403: "已登录但无权限（FORBIDDEN）",
+    404: "资源不存在（NOT_FOUND）",
+    409: "状态冲突（CONFLICT）",
+    422: "请求参数校验失败（VALIDATION_ERROR）",
+    429: "请求过于频繁或当日配额用尽（RATE_LIMITED，带 Retry-After/RateLimit-* 响应头）",
+    500: "服务器内部错误（INTERNAL_ERROR）",
+    502: "统一模型入口调用失败（MODEL_CALL_FAILED）",
+}
+
+
+def err_responses(*statuses: int) -> dict[int, dict[str, Any]]:
+    """按状态码批量生成 OpenAPI responses 声明，供各 router 的 responses= 复用。
+
+    用法：@router.post(..., responses=err_responses(401, 403, 422, 429))
+    """
+    return {
+        s: {"description": _ERR_DESCRIPTIONS.get(s, f"HTTP {s}"), "model": ErrorEnvelope}
+        for s in statuses
+    }
 
 
 def _error_response(status: int, code: str, message: str, details: Any = None) -> JSONResponse:
@@ -123,7 +200,9 @@ def register_exception_handlers(application: FastAPI) -> None:
         payload["requestId"] = get_request_id()
         if not exc.details:  # 空 details 不出现在响应里，与其他处理器一致
             payload.pop("details")
-        return JSONResponse(status_code=exc.status, content=payload)
+        # 限流头族只挂 RateLimitError 分支：其他错误带限流头是语义污染
+        headers = rate_limit_headers(exc) if isinstance(exc, RateLimitError) else None
+        return JSONResponse(status_code=exc.status, content=payload, headers=headers)
 
     @application.exception_handler(RequestValidationError)
     async def handle_validation_error(

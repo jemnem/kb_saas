@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.auth.deps import TenantScope, tenant_workspace
 from app.database import get_pool
-from app.errors import BadRequestError, NotFoundError
+from app.errors import BadRequestError, NotFoundError, err_responses
 from app.repos import conversation_repo, excerpt_repo
 
 router = APIRouter(prefix="/kb", tags=["excerpts"])
@@ -125,7 +125,11 @@ async def _readback_messages(
     return resolved
 
 
-@router.post("/{kb_id}/excerpts", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/{kb_id}/excerpts",
+    status_code=status.HTTP_201_CREATED,
+    responses=err_responses(400, 401, 403, 422),
+)
 async def create_excerpt(
     body: ExcerptCreateIn,
     scope: TenantScope = Depends(tenant_workspace),
@@ -182,7 +186,7 @@ async def create_excerpt(
     return _serialize(row)
 
 
-@router.get("/{kb_id}/excerpts")
+@router.get("/{kb_id}/excerpts", responses=err_responses(401, 403, 422))
 async def list_excerpts(
     kb_id: str,
     page: int = Query(default=1, ge=1),
@@ -228,7 +232,7 @@ async def list_excerpts(
     }
 
 
-@router.get("/{kb_id}/excerpts/{excerpt_id}")
+@router.get("/{kb_id}/excerpts/{excerpt_id}", responses=err_responses(401, 403, 404))
 async def get_excerpt(
     excerpt_id: str,
     scope: TenantScope = Depends(tenant_workspace),
@@ -253,7 +257,10 @@ async def get_excerpt(
     return _serialize(row, source_session_title=source_title)
 
 
-@router.patch("/{kb_id}/excerpts/{excerpt_id}")
+@router.patch(
+    "/{kb_id}/excerpts/{excerpt_id}",
+    responses=err_responses(401, 403, 404, 422),
+)
 async def rename_excerpt(
     excerpt_id: str,
     body: ExcerptPatchIn,
@@ -272,7 +279,11 @@ async def rename_excerpt(
     return _serialize(row)
 
 
-@router.delete("/{kb_id}/excerpts/{excerpt_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{kb_id}/excerpts/{excerpt_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=err_responses(401, 403, 404),
+)
 async def delete_excerpt(
     excerpt_id: str,
     scope: TenantScope = Depends(tenant_workspace),

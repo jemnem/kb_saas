@@ -11,13 +11,17 @@ from fastapi import APIRouter, Depends, Query
 from app.auth.deps import TenantScope, tenant_workspace
 from app.database import get_pool
 from app.deps import get_registry
+from app.errors import err_responses
 from app.rag_registry import RagRegistry
 from app.services import graph_service
 
 router = APIRouter(prefix="/kb", tags=["graph"])
 
 
-@router.get("/{kb_id}/graph/overview")
+@router.get(
+    "/{kb_id}/graph/overview",
+    responses=err_responses(401, 403, 422),
+)
 async def graph_overview(
     limit: int = Query(default=10, ge=1, le=1000, description="总览实体数（默认按复合权重 Top 10）"),
     doc: str | None = Query(None, max_length=512, description="文档路径原文精确匹配；提供时进入按文档入口模式"),
@@ -29,7 +33,10 @@ async def graph_overview(
     return await graph_service.overview(rag, get_pool(), scope.workspace, limit, doc)
 
 
-@router.get("/{kb_id}/graph/expand")
+@router.get(
+    "/{kb_id}/graph/expand",
+    responses=err_responses(401, 403, 422),
+)
 async def graph_expand(
     label: str = Query(min_length=1, max_length=512, description="实体名（原文精确匹配）"),
     depth: int = Query(default=1, ge=1, le=3, description="BFS 跳数；前端「N 层」含目标计数，跳数=N-1。depth≥2 时后端按每个一跳邻居 8 个后代配额分流"),
@@ -44,7 +51,10 @@ async def graph_expand(
     )
 
 
-@router.get("/{kb_id}/graph/search")
+@router.get(
+    "/{kb_id}/graph/search",
+    responses=err_responses(401, 403, 422),
+)
 async def graph_search(
     q: str = Query(min_length=1, max_length=512, description="搜索词"),
     limit: int = Query(default=20, ge=1, le=100),

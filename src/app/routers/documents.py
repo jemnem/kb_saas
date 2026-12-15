@@ -21,7 +21,7 @@ from app.auth.deps import TenantScope, tenant_workspace
 from app.config import settings
 from app.database import get_pool
 from app.deps import get_registry
-from app.errors import NotFoundError
+from app.errors import NotFoundError, err_responses
 from app.rag_registry import RagRegistry
 from app.ratelimit import enforce_rate_limit
 from app.services import doc_service, quota_service
@@ -96,7 +96,11 @@ class PipelineOut(BaseModel):
 # ---------- 接口 ----------
 
 
-@router.post("/{kb_id}/documents", response_model=UploadOut)
+@router.post(
+    "/{kb_id}/documents",
+    response_model=UploadOut,
+    responses=err_responses(400, 401, 403, 422, 429),
+)
 async def upload_document(
     scope: TenantScope = Depends(tenant_workspace),
     file: UploadFile = File(...),
@@ -123,7 +127,11 @@ async def upload_document(
     return UploadOut(**result)
 
 
-@router.get("/{kb_id}/documents", response_model=list[DocListItem])
+@router.get(
+    "/{kb_id}/documents",
+    response_model=list[DocListItem],
+    responses=err_responses(401, 403),
+)
 async def list_documents(
     scope: TenantScope = Depends(tenant_workspace),
     registry: RagRegistry = Depends(get_registry),
@@ -136,7 +144,11 @@ async def list_documents(
     return [DocListItem(**row) for row in rows]
 
 
-@router.patch("/{kb_id}/documents/{doc_id}/meta", response_model=DocMetaOut)
+@router.patch(
+    "/{kb_id}/documents/{doc_id}/meta",
+    response_model=DocMetaOut,
+    responses=err_responses(401, 403, 404, 422),
+)
 async def patch_document_meta(
     doc_id: str,
     body: DocMetaPatchIn,
@@ -161,7 +173,11 @@ async def patch_document_meta(
     return DocMetaOut(**result)
 
 
-@router.get("/{kb_id}/documents/{doc_id}/status", response_model=DocStatusOut)
+@router.get(
+    "/{kb_id}/documents/{doc_id}/status",
+    response_model=DocStatusOut,
+    responses=err_responses(401, 403, 404),
+)
 async def get_document_status(
     doc_id: str,
     scope: TenantScope = Depends(tenant_workspace),
@@ -176,7 +192,11 @@ async def get_document_status(
     return DocStatusOut(**status)
 
 
-@router.get("/{kb_id}/documents/pipeline", response_model=PipelineOut)
+@router.get(
+    "/{kb_id}/documents/pipeline",
+    response_model=PipelineOut,
+    responses=err_responses(401, 403),
+)
 async def get_pipeline_dynamic(
     scope: TenantScope = Depends(tenant_workspace),
     registry: RagRegistry = Depends(get_registry),
@@ -202,7 +222,11 @@ async def get_pipeline_dynamic(
     )
 
 
-@router.delete("/{kb_id}/documents/{doc_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{kb_id}/documents/{doc_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=err_responses(401, 403, 404, 409),
+)
 async def delete_document(
     doc_id: str,
     scope: TenantScope = Depends(tenant_workspace),

@@ -32,7 +32,7 @@ from app.auth.deps import TenantScope, tenant_workspace
 from app.database import get_pool
 from app.deps import get_registry
 from app.config import settings
-from app.errors import BadRequestError, NotFoundError
+from app.errors import BadRequestError, NotFoundError, err_responses
 from app.logging import get_logger
 from app.rag_registry import RagRegistry
 from app.ratelimit import enforce_rate_limit
@@ -133,7 +133,7 @@ class SessionRenameIn(BaseModel):
     title: str = Field(min_length=1, max_length=50)
 
 
-@router.post("/{kb_id}/query")
+@router.post("/{kb_id}/query", responses=err_responses(400, 401, 403, 404, 422, 429))
 async def query_kb(
     body: QueryIn,
     scope: TenantScope = Depends(tenant_workspace),
@@ -247,7 +247,7 @@ async def query_kb(
     )
 
 
-@router.get("/{kb_id}/sessions")
+@router.get("/{kb_id}/sessions", responses=err_responses(401, 403))
 async def list_sessions(
     scope: TenantScope = Depends(tenant_workspace),
 ) -> list[dict]:
@@ -270,7 +270,10 @@ async def list_sessions(
     ]
 
 
-@router.patch("/{kb_id}/sessions/{session_id}")
+@router.patch(
+    "/{kb_id}/sessions/{session_id}",
+    responses=err_responses(400, 401, 403, 404, 422),
+)
 async def rename_session(
     session_id: str,
     body: SessionRenameIn,
@@ -297,7 +300,11 @@ async def rename_session(
     }
 
 
-@router.delete("/{kb_id}/sessions/{session_id}", status_code=204)
+@router.delete(
+    "/{kb_id}/sessions/{session_id}",
+    status_code=204,
+    responses=err_responses(401, 403, 404),
+)
 async def delete_session(
     session_id: str,
     scope: TenantScope = Depends(tenant_workspace),
@@ -314,7 +321,10 @@ async def delete_session(
         raise NotFoundError("会话不存在")
 
 
-@router.get("/{kb_id}/sessions/{session_id}/messages")
+@router.get(
+    "/{kb_id}/sessions/{session_id}/messages",
+    responses=err_responses(400, 401, 403, 404, 422),
+)
 async def get_session_messages(
     kb_id: str,
     session_id: str,
