@@ -10,7 +10,8 @@
  * - 布局：总览预计算收敛一次后静止；展开时新节点散布在所点节点附近
  *   （半径 80~150），只对受影响区域做局部力导向收敛，alpha 衰减到阈值即停
  * - 视觉：宇宙星空主题（深蓝底 + 三层视差星场 / 星云 / 流星）；节点为暖橙系
- *   五角星（度数越高越亮，按度数分档缓存星形与光晕精灵），选中/悬停放大突出
+ *   脉冲星（双环呼吸 + 十字芒，选中波纹扩散；样式选自 mvp3-node-styles.html
+ *   「己 · 脉冲星」，度数越高越亮，核渐变/光晕按度数分档缓存精灵），选中/悬停放大突出
  * - ?focus= 溯源：search 定位实体 → expand 一层邻居 → 居中 + 脉冲高亮；
  *   from=chat 时显示「返回问答」胶囊
  */
@@ -38,7 +39,6 @@ interface CanvasNode {
   vy: number
   born: number // 出场动画起点（stagger）
   tw: number // 闪烁相位
-  ang: number // 星形基准旋转角
   sc: number // 当前视觉缩放（选中/悬停 1.6 倍弹出的缓动值）
   active: boolean // 是否参与当前力导向收敛（受影响区域）
   fixed: boolean // 拖拽中，不参与积分
@@ -182,6 +182,7 @@ let meteorNext = 0
 
 let vignette: CanvasGradient | null = null
 const haloSprites = new Map<number, HTMLCanvasElement>() // 按度数档缓存光晕精灵
+const coreSprites = new Map<number, HTMLCanvasElement>() // 按度数档缓存脉冲星核渐变精灵
 
 // ---------- 配色（单一色系：暖橙主色，按度数分档调明度） ----------
 
@@ -198,11 +199,7 @@ function degreeBucket(deg: number): number {
   return 4
 }
 
-function nodeColor(deg: number): string {
-  return `hsl(${NODE_HUE},${NODE_SAT}%,${NODE_LIGHTNESS[degreeBucket(deg)]}%)`
-}
-
-/** 带透明度的同档颜色（光晕 / 选中环用） */
+/** 带透明度的同档颜色（光晕 / 双环 / 波纹用） */
 function nodeColorA(deg: number, a: number): string {
   return `hsla(${NODE_HUE},${NODE_SAT}%,${NODE_LIGHTNESS[degreeBucket(deg)]}%,${a})`
 }
@@ -620,7 +617,6 @@ function mergeGraph(data: GraphData, seed: CanvasNode | null): { addedNodes: num
       vy: 0,
       born: t0 + seq * 55, // 出场 stagger 同原型 55ms
       tw: Math.random() * 7,
-      ang: Math.random() * Math.PI * 2,
       sc: 1,
       active: true,
       fixed: false,
@@ -938,6 +934,31 @@ function haloSprite(bucket: number): HTMLCanvasElement {
   return sp
 }
 
+/** 脉冲星核（mvp3-node-styles.html 己样式）：亮心→主色→暗边的径向渐变圆。
+ * 每帧为 300 个节点各建一次径向渐变太贵：同 halo 一样按度数档缓存精灵，
+ * drawImage 缩放绘制（硬边圆，与原型 fill(arc) 一致）。 */
+function coreSprite(bucket: number): HTMLCanvasElement {
+  let sp = coreSprites.get(bucket)
+  if (sp) return sp
+  sp = document.createElement('canvas')
+  sp.width = 64
+  sp.height = 64
+  const c = sp.getContext('2d')
+  if (c) {
+    const l = NODE_LIGHTNESS[bucket]
+    const g = c.createRadialGradient(32, 32, 0, 32, 32, 32)
+    g.addColorStop(0, `hsl(${NODE_HUE},${NODE_SAT - 20}%,96%)`)
+    g.addColorStop(0.5, `hsl(${NODE_HUE},${NODE_SAT}%,${l}%)`)
+    g.addColorStop(1, `hsl(${NODE_HUE},${NODE_SAT}%,${Math.max(30, l - 14)}%)`)
+    c.fillStyle = g
+    c.beginPath()
+    c.arc(32, 32, 32, 0, 7)
+    c.fill()
+  }
+  coreSprites.set(bucket, sp)
+  return sp
+}
+
 // ---------- 交互事件（移植原型） ----------
 
 function gpos(e: MouseEvent) {
@@ -1155,28 +1176,8 @@ function drawEdge(c: CanvasRenderingContext2D, e: CanvasEdge, i: number, ts: num
   c.globalAlpha = 1
 }
 
-// ---------- 星形节点（Path2D 按半径档缓存复用，300 节点 60fps 红线） ----------
-
-const STAR_POINTS = 5
-const STAR_INNER = 0.5 // 内半径 / 外半径
-const starPaths = new Map<number, Path2D>()
-
-/** 外接半径 r 的五角星路径（key = r 向上取整，同档复用同一个 Path2D） */
-function starPath(r: number): Path2D {
-  const key = Math.max(1, Math.ceil(r))
-  let path = starPaths.get(key)
-  if (path) return path
-  path = new Path2D()
-  for (let i = 0; i < STAR_POINTS * 2; i++) {
-    const rad = i % 2 === 0 ? key : key * STAR_INNER
-    const a = -Math.PI / 2 + (i * Math.PI) / STAR_POINTS
-    if (i === 0) path.moveTo(Math.cos(a) * rad, Math.sin(a) * rad)
-    else path.lineTo(Math.cos(a) * rad, Math.sin(a) * rad)
-  }
-  path.closePath()
-  starPaths.set(key, path)
-  return path
-}
+// ---------- 脉冲星节点（样式选自 mvp3-node-styles.html「己 · 脉冲星」；
+// 核渐变/光晕按度数档缓存精灵，300 节点 60fps 红线） ----------
 
 function drawNode(c: CanvasRenderingContext2D, n: CanvasNode, ts: number) {
   if (!nodeVisible(n)) return
@@ -1184,7 +1185,6 @@ function drawNode(c: CanvasRenderingContext2D, n: CanvasNode, ts: number) {
   if (el < 0) return
   const ap = easeOutBack(Math.min(1, el / 480))
   const p = w2s(n)
-  const col = nodeColor(n.degree)
   const selected = sel?.kind === 'node' && sel.id === n.id
   const hovered = hoverNode === n
   const hi = !!(sel && neighbors.has(n.id))
@@ -1220,37 +1220,30 @@ function drawNode(c: CanvasRenderingContext2D, n: CanvasNode, ts: number) {
   c.moveTo(p.x, p.y - l)
   c.lineTo(p.x, p.y + l)
   c.stroke()
-  // 星形本体：translate/rotate 复用缓存 Path2D（路径外接半径已是 r，不得再 scale）
-  c.save()
-  c.translate(p.x, p.y)
-  c.rotate(n.ang + Math.sin(ts * 0.0005 + n.tw) * 0.1)
-  c.fillStyle = col
-  if (selected || hi) {
-    c.shadowColor = col
-    c.shadowBlur = (selected ? 26 : 18) / Math.max(0.5, cam.k)
-  } else if (nodes.length <= 150) {
-    // 原型所有可见节点都有 shadowBlur 12 的辉光；节点多时改由精灵光晕承担，保 60fps
-    c.shadowColor = col
-    c.shadowBlur = 12
-  }
-  c.fill(starPath(r))
-  c.restore()
-  c.shadowBlur = 0
-  // 星心亮点
+  // 脉冲星双环呼吸（mvp3-node-styles.html 己样式）：内外环反相缩放，节律感
+  const ringBreathe = 1 + Math.sin(ts * 0.0025 + n.tw) * 0.12
+  c.lineWidth = 1.2
+  c.strokeStyle = nodeColorA(n.degree, selected ? 0.85 : 0.5)
   c.beginPath()
-  c.arc(p.x, p.y, Math.max(1, r * 0.24), 0, 7)
-  c.fillStyle = 'rgba(255,255,255,.9)'
-  c.fill()
+  c.arc(p.x, p.y, r * 1.5 * ringBreathe, 0, 7)
+  c.stroke()
+  c.strokeStyle = nodeColorA(n.degree, selected ? 0.5 : 0.25)
+  c.beginPath()
+  c.arc(p.x, p.y, r * 2.1 * (2 - ringBreathe), 0, 7)
+  c.stroke()
   if (selected) {
-    c.setLineDash([5, 5])
-    c.lineDashOffset = -ts * 0.02
-    c.strokeStyle = nodeColorA(n.degree, 0.9)
-    c.lineWidth = 1.4
-    c.beginPath()
-    c.arc(p.x, p.y, r + 7, 0, 7)
-    c.stroke()
-    c.setLineDash([])
+    // 选中：脉冲波纹向外扩散（两道错相波）
+    for (let k = 0; k < 2; k++) {
+      const ph = (ts * 0.0012 + k * 0.5 + n.tw * 0.3) % 1
+      c.strokeStyle = nodeColorA(n.degree, (1 - ph) * 0.5)
+      c.beginPath()
+      c.arc(p.x, p.y, r * (1.8 + ph * 4), 0, 7)
+      c.stroke()
+    }
   }
+  // 脉冲星核：亮心→主色→暗边径向渐变（精灵按度数档缓存，缩放绘制）
+  const cs = coreSprite(degreeBucket(n.degree))
+  c.drawImage(cs, p.x - r, p.y - r, r * 2, r * 2)
   // 溯源脉冲：向外扩散的光圈
   if (pulse && pulse.id === n.id) {
     const age = ts - pulse.start
