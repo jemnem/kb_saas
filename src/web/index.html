@@ -30,11 +30,25 @@
         "url": "__SITE_URL__/"
       }
     </script>
+    <!-- 字体源预连接：gstatic 承载字体文件本体，css2 返回后才请求，提前握手省一次 TLS -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <!-- 字体 CSS 异步加载（media=print 不阻塞渲染与脚本执行，onload 切回 all）：
+         样式表会阻塞 <script type="module"> 的执行，外域 CSS 一旦变慢会把
+         main.ts（含 WebMCP 工具注册）整体拖后（ax registration-timing 曾因此 497ms→1799ms）。
+         已有 display=swap，异步化只带来短暂的系统字体→Noto 切换，无布局破坏 -->
     <link
       href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@500;700;900&family=Noto+Sans+SC:wght@400;500;700&family=JetBrains+Mono:wght@400;600&display=swap"
       rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
     />
+    <noscript>
+      <link
+        href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@500;700;900&family=Noto+Sans+SC:wght@400;500;700&family=JetBrains+Mono:wght@400;600&display=swap"
+        rel="stylesheet"
+      />
+    </noscript>
     <title>知库 · kb-saas</title>
   </head>
   <body>
