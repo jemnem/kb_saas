@@ -128,24 +128,21 @@ watch(panel, () => (descFull.value = false))
 // 关联实体展示条数：Top N（默认 5），跨实体保持；列表按关联度排序后截断，输入即生效
 const relCustomN = ref(5)
 
-/** 关联实体按关联度排序：对端影响面（branch_weight，与总览同口径）→ 边权重 → 对端度数 → 名称稳定兜底 */
+/** Top N 生效值：输入 1~99 夹取（空/非法回落 1） */
+function relTopN(): number {
+  return Math.max(1, Math.min(99, Math.floor(relCustomN.value) || 1))
+}
+
+// Top N 变化：面板列表（panelRels computed）自动重算，画布高亮范围同步重建保持两边一致
+watch(relCustomN, () => {
+  if (sel?.kind === 'node') neighbors = new Set(sortedRels(sel.id).slice(0, relTopN()).map((r) => r.otherId))
+})
+
+/** 关联实体列表：rels 已由 sortedRels 排好序（与画布高亮同口径），此处仅按 Top N 截断 */
 const panelRels = computed(() => {
   const p = panel.value
   if (!p || p.kind !== 'node') return []
-  const list = [...p.rels]
-  list.sort((a, b) => {
-    const oa = byId.get(a.otherId)
-    const ob = byId.get(b.otherId)
-    const bw = (ob?.bw ?? 0) - (oa?.bw ?? 0)
-    if (bw) return bw
-    const w = (b.weight ?? 0) - (a.weight ?? 0)
-    if (w) return w
-    const dg = (ob?.degree ?? 0) - (oa?.degree ?? 0)
-    if (dg) return dg
-    return a.otherLabel.localeCompare(b.otherLabel)
-  })
-  const n = Math.max(1, Math.min(99, Math.floor(relCustomN.value) || 1))
-  return list.slice(0, n)
+  return p.rels.slice(0, relTopN())
 })
 const panelRelsTotal = computed(() => (panel.value && panel.value.kind === 'node' ? panel.value.rels.length : 0))
 // 可见数统计：不落展示条，只喂展开/定位 toast（「画面 N 个实体 / 共 M 个」）
@@ -692,30 +689,45 @@ function mergeGraph(data: GraphData, seed: CanvasNode | null): { addedNodes: num
 
 // ---------- 选中与详情面板 ----------
 
-function selectNode(id: string, opts: { focus?: boolean; pulse?: boolean } = {}) {
-  const n = byId.get(id)
-  if (!n) return
-  sel = { kind: 'node', id }
-  neighbors = new Set<string>()
-  for (const e of edges) {
-    if (e.src === id) neighbors.add(e.tgt)
-    if (e.tgt === id) neighbors.add(e.src)
-  }
-  const rels = edges
+/** rels 按关联度排序（对端影响面 → 边权重 → 对端度数 → 名称稳定兜底）——
+ *  面板列表与画布高亮共用同一份排序，保证「面板列出的」与「画布亮着的」一致 */
+function sortedRels(id: string) {
+  const list = edges
     .map((e, i) => ({ e, i }))
     .filter((x) => x.e.src === id || x.e.tgt === id)
     .map((x) => {
       const otherId = x.e.src === id ? x.e.tgt : x.e.src
       const other = byId.get(otherId)
-      const otherLabel = other?.id ?? otherId
       return {
         edgeIndex: x.i,
         keywords: x.e.keywords,
         weight: x.e.weight,
         otherId,
-        otherLabel,
+        otherLabel: other?.id ?? otherId,
       }
     })
+  list.sort((a, b) => {
+    const oa = byId.get(a.otherId)
+    const ob = byId.get(b.otherId)
+    const bw = (ob?.bw ?? 0) - (oa?.bw ?? 0)
+    if (bw) return bw
+    const w = (b.weight ?? 0) - (a.weight ?? 0)
+    if (w) return w
+    const dg = (ob?.degree ?? 0) - (oa?.degree ?? 0)
+    if (dg) return dg
+    return a.otherLabel.localeCompare(b.otherLabel)
+  })
+  return list
+}
+
+function selectNode(id: string, opts: { focus?: boolean; pulse?: boolean } = {}) {
+  const n = byId.get(id)
+  if (!n) return
+  sel = { kind: 'node', id }
+  const rels = sortedRels(id)
+  // 画布高亮取 Top N 对端（与面板列表同一口径）：面板列出的=画布亮着的，
+  // 截断掉的邻居连节点带连线一起转入暗态，不再「全亮但列表只列一部分」
+  neighbors = new Set(rels.slice(0, relTopN()).map((r) => r.otherId))
   panel.value = {
     kind: 'node',
     id: n.id,
@@ -747,10 +759,11 @@ function selectEdge(i: number) {
   }
 }
 
-/** 关联实体名点击：对端在画布 → 跳到对端详情（相机对准 + 脉冲高亮）；
- *  不在画布 → 自动定位加载（expand 一层邻居后跳转），探索不被打断 */
+/** 关联实体名点击：对端可见（已加载且未被层级筛选隐藏）→ 跳到对端详情（相机对准 + 脉冲）；
+ *  不可见 → 自动定位加载（expand 后以对端为新原点重筛层级，对端必可见），探索不被打断 */
 function jumpRelated(r: { otherId: string; otherLabel: string }) {
-  if (byId.get(r.otherId)) selectNode(r.otherId, { pulse: true })
+  const o = byId.get(r.otherId)
+  if (o && nodeVisible(o)) selectNode(r.otherId, { pulse: true })
   else void locateEntity(r.otherLabel)
 }
 
@@ -1129,7 +1142,9 @@ function drawEdge(c: CanvasRenderingContext2D, e: CanvasEdge, i: number, ts: num
   const pts = edgePath(e, i).map(w2s)
   if (pts.length < 2) return
   const selected = sel?.kind === 'edge' && sel.index === i
-  const hi = sel?.kind === 'node' && (e.src === sel.id || e.tgt === sel.id)
+  // 选中实体：只有 Top N 关联的边亮（与面板列表同口径），其余边转暗
+  const hi =
+    sel?.kind === 'node' && ((e.src === sel.id && neighbors.has(e.tgt)) || (e.tgt === sel.id && neighbors.has(e.src)))
   const dim = !!sel && !selected && !hi
   c.beginPath()
   pts.forEach((p, k) => (k ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)))
