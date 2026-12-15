@@ -47,8 +47,9 @@ async def test_insert_and_get_active_code(pool):
 
     active = await ev_repo.get_active_code(pool, email, "register")
     assert active is not None and active["id"] == row["id"]
-    # expires_at ≈ now + 10min（aware datetime，允许时钟误差 5s）
-    assert row["expires_at"] - datetime.now(UTC) <= timedelta(minutes=10)
+    # expires_at ≈ now + 10min（aware datetime，双向留 5s 容差——PG 容器时钟
+    # 与宿主机存在毫秒级偏移，上界零余量断言会随机 flaky）
+    assert row["expires_at"] - datetime.now(UTC) <= timedelta(minutes=10, seconds=5)
     assert row["expires_at"] > datetime.now(UTC) - timedelta(seconds=5)
 
 

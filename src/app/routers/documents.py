@@ -7,6 +7,10 @@
   扁平 /documents/{id}/status：doc_id 是文件名哈希，不带 kb 无法证明归属，
   复用 tenant_workspace 依赖才有多租户防线（安全性优先于路径风格）。
 - 控制器零业务规则：校验/编排/判重全在 doc_service。
+- PAT scope 贯通（MVP6 Stage 3）：写端点统一挂 require_scope_write，只读 PAT
+  403 INSUFFICIENT_SCOPE。本模块写端点清单（Stage 4 MCP 层复用同一判断）：
+  POST /kb/{kb_id}/documents（上传）、PATCH /kb/{kb_id}/documents/{doc_id}/meta、
+  DELETE /kb/{kb_id}/documents/{doc_id}；列文档/状态/流水线为只读不挂。
 """
 
 from __future__ import annotations
@@ -17,7 +21,7 @@ from fastapi import APIRouter, Depends, File, Response, UploadFile, status
 from lightrag.kg.shared_storage import get_namespace_data
 from pydantic import BaseModel, ConfigDict
 
-from app.auth.deps import TenantScope, tenant_workspace
+from app.auth.deps import CurrentUser, TenantScope, require_scope_write, tenant_workspace
 from app.config import settings
 from app.database import get_pool
 from app.deps import get_registry
@@ -103,6 +107,7 @@ class PipelineOut(BaseModel):
 )
 async def upload_document(
     scope: TenantScope = Depends(tenant_workspace),
+    _w: CurrentUser = Depends(require_scope_write),
     file: UploadFile = File(...),
     registry: RagRegistry = Depends(get_registry),
 ) -> UploadOut:
@@ -153,6 +158,7 @@ async def patch_document_meta(
     doc_id: str,
     body: DocMetaPatchIn,
     scope: TenantScope = Depends(tenant_workspace),
+    _w: CurrentUser = Depends(require_scope_write),
     registry: RagRegistry = Depends(get_registry),
     pool: asyncpg.Pool = Depends(get_pool),
 ) -> DocMetaOut:
@@ -230,6 +236,7 @@ async def get_pipeline_dynamic(
 async def delete_document(
     doc_id: str,
     scope: TenantScope = Depends(tenant_workspace),
+    _w: CurrentUser = Depends(require_scope_write),
     registry: RagRegistry = Depends(get_registry),
 ) -> None:
     """删除文档：引擎同步清理 chunk/向量/图，共享实体按引用重建；doc_meta 一并清理。"""

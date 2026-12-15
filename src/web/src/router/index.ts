@@ -7,6 +7,7 @@ import Documents from '../views/Documents.vue'
 import Chat from '../views/Chat.vue'
 import Graph from '../views/Graph.vue'
 import ExcerptVault from '../views/ExcerptVault.vue'
+import Developer from '../views/Developer.vue'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -21,6 +22,7 @@ const router = createRouter({
         { path: 'kb/:kbId/chat', name: 'chat', component: Chat },
         { path: 'kb/:kbId/graph', name: 'graph', component: Graph },
         { path: 'kb/:kbId/excerpts', name: 'vault', component: ExcerptVault },
+        { path: 'developer', name: 'developer', component: Developer },
       ],
     },
     { path: '/:pathMatch(.*)*', redirect: '/' },

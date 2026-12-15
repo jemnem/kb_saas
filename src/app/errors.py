@@ -74,6 +74,16 @@ class NotFoundError(AppError):
     status = 404
 
 
+class InsufficientScopeError(ForbiddenError):
+    """已认证但令牌作用域不足（MVP6 Stage 3：只读 PAT 调写端点）。
+
+    继承 ForbiddenError（同为"已登录但越权"语义），code 独立成契约：
+    客户端凭 INSUFFICIENT_SCOPE 区分"资源级越权"与"scope 级越权"。
+    """
+
+    code = "INSUFFICIENT_SCOPE"
+
+
 class ConflictError(AppError):
     """状态冲突：重名、重复创建、非法状态迁移。"""
 

@@ -21,7 +21,9 @@ function isFrontendRoute(path: string): boolean {
     path === '/login' ||
     path.startsWith('/login/') ||
     path === '/kb' ||
-    path.startsWith('/kb/')
+    path.startsWith('/kb/') ||
+    path === '/developer' ||
+    path.startsWith('/developer/')
   )
 }
 

@@ -1,4 +1,4 @@
-"""认证路由：注册（隐式租户）/ 登录 / 刷新 / 当前用户 / 忘记密码重置（MVP5）。
+"""认证路由：注册（隐式租户）/ 登录 / 刷新 / 当前用户 / 忘记密码重置（MVP5）/ PAT 管理（MVP6 Stage 3）。
 
 规则：
 - 入参一律 Pydantic 边界校验（长度/格式），不信任客户端数据。
@@ -9,11 +9,14 @@
 - Stage 7 已接入前端：刷新令牌随 Set-Cookie 写入 HttpOnly Cookie（JS 不可读），
   /auth/refresh 优先读 Cookie；body 传参保留兼容 curl/Postman。localStorage 会被
   XSS 偷走，所以前端 access token 只存内存。
+- PAT（MVP6 Stage 3）：明文只在生成响应里出现一次，列表只回 prefix 元数据；
+  吊销他人/不存在的 Key 统一 404（不暴露存在性），已吊销再吊销 409。
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Request, Response, status
 from pydantic import BaseModel, EmailStr, Field
@@ -26,11 +29,11 @@ from app.auth.jwt import (
 )
 from app.config import settings
 from app.database import get_pool
-from app.errors import UnauthorizedError, err_responses
+from app.errors import ConflictError, NotFoundError, UnauthorizedError, err_responses
 from app.logging import get_logger
-from app.repos import user_repo
+from app.repos import api_key_repo, user_repo
 from app.security import password_hasher
-from app.services import email_code_service
+from app.services import api_key_service, email_code_service
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -71,6 +74,36 @@ class PasswordResetIn(BaseModel):
 class RefreshIn(BaseModel):
     # Stage 7 起令牌主要来自 HttpOnly Cookie，body 字段退化为可选兼容项
     refresh_token: str | None = Field(default=None, min_length=16, max_length=256)
+
+
+class ApiKeyCreateIn(BaseModel):
+    """PAT 生成入参：name 去空格后 1~50 字；scope 二选一（Literal 挡非法值 → 422）。"""
+
+    name: str = Field(min_length=1, max_length=50)
+    scope: Literal["read_only", "read_write"]
+
+
+class ApiKeyCreatedOut(BaseModel):
+    """生成响应：key 明文仅在这一次响应出现（D8），之后永不回显。"""
+
+    id: str
+    name: str
+    scope: str
+    key: str
+    prefix: str
+    created_at: datetime
+
+
+class ApiKeyOut(BaseModel):
+    """列表项：只有元数据，无 key_hash 也无明文。"""
+
+    id: str
+    name: str
+    scope: str
+    prefix: str
+    created_at: datetime
+    last_used_at: datetime | None
+    revoked_at: datetime | None
 
 
 # 刷新令牌的 HttpOnly Cookie（Stage 7）：path 限定到 /auth，JS 不可读
@@ -276,6 +309,74 @@ async def me(user: CurrentUser = Depends(current_user)) -> UserOut:
         role=user.role,
         tenant_id=user.tenant_id,
         tenant_name=user.tenant_name,
+    )
+
+
+# ---------- PAT 管理（MVP6 Stage 3，凭证矩阵见 docs/mvp6-stages/stage-3-PAT鉴权.md） ----------
+
+
+@router.post(
+    "/api-keys",
+    response_model=ApiKeyCreatedOut,
+    status_code=status.HTTP_201_CREATED,
+    responses=err_responses(400, 401, 409, 422),
+)
+async def create_api_key(
+    body: ApiKeyCreateIn, user: CurrentUser = Depends(current_user)
+) -> ApiKeyCreatedOut:
+    """生成 PAT：明文 key 仅在本响应出现一次；活跃 Key 上限 20 → 409。"""
+    plain, row = await api_key_service.generate(
+        get_pool(), user_id=user.id, name=body.name, scope=body.scope
+    )
+    logger.info(
+        "PAT 已生成",
+        extra={"user_id": user.id, "key_id": str(row["id"]), "prefix": row["prefix"], "scope": body.scope},
+    )
+    return ApiKeyCreatedOut(
+        id=str(row["id"]),
+        name=row["name"],
+        scope=row["scope"],
+        key=plain,
+        prefix=row["prefix"],
+        created_at=row["created_at"],
+    )
+
+
+@router.get("/api-keys", response_model=list[ApiKeyOut], responses=err_responses(401))
+async def list_api_keys(user: CurrentUser = Depends(current_user)) -> list[ApiKeyOut]:
+    """本人 Key 列表（含已吊销）：只回元数据，不回 key_hash 也不回明文。"""
+    rows = await api_key_repo.list_by_user(get_pool(), user.id)
+    return [
+        ApiKeyOut(
+            id=str(r["id"]),
+            name=r["name"],
+            scope=r["scope"],
+            prefix=r["prefix"],
+            created_at=r["created_at"],
+            last_used_at=r["last_used_at"],
+            revoked_at=r["revoked_at"],
+        )
+        for r in rows
+    ]
+
+
+@router.delete(
+    "/api-keys/{key_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=err_responses(401, 404, 409),
+)
+async def revoke_api_key(key_id: str, user: CurrentUser = Depends(current_user)) -> None:
+    """吊销 PAT：即时生效（每请求回库查 key 行，下一条请求即 401）。
+
+    不存在/非本人 → 404（统一，不暴露存在性）；已吊销再吊销 → 409（非法状态迁移）。
+    """
+    row = await api_key_repo.find_owned(get_pool(), key_id=key_id, user_id=user.id)
+    if row is None:
+        raise NotFoundError("Key 不存在")
+    if not await api_key_repo.revoke(get_pool(), key_id=key_id, user_id=user.id):
+        raise ConflictError("该 Key 已被吊销，无需重复操作")
+    logger.info(
+        "PAT 已吊销", extra={"user_id": user.id, "key_id": key_id, "revoked_at": datetime.now(UTC).isoformat()}
     )
 
 

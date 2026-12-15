@@ -11,6 +11,11 @@
 展示），消息本身按 (session_id, msg_created_at) 精确定位回读。
 边界：轮数 ≤ 50（引用 ≤ 100 条）/ 内容 ≤ 100KB / 收藏 ≤ 100 条/用户，
 超限拒绝并提示拆分/清理。
+
+PAT scope 贯通（MVP6 Stage 3）：写端点统一挂 require_scope_write，只读 PAT
+403 INSUFFICIENT_SCOPE。本模块写端点清单（Stage 4 MCP 层复用同一判断）：
+POST /kb/{kb_id}/excerpts（创建）、PATCH /kb/{kb_id}/excerpts/{excerpt_id}（改名）、
+DELETE /kb/{kb_id}/excerpts/{excerpt_id}（删除）；列表/详情为只读不挂。
 """
 
 from __future__ import annotations
@@ -21,7 +26,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.auth.deps import TenantScope, tenant_workspace
+from app.auth.deps import CurrentUser, TenantScope, require_scope_write, tenant_workspace
 from app.database import get_pool
 from app.errors import BadRequestError, NotFoundError, err_responses
 from app.repos import conversation_repo, excerpt_repo
@@ -133,6 +138,7 @@ async def _readback_messages(
 async def create_excerpt(
     body: ExcerptCreateIn,
     scope: TenantScope = Depends(tenant_workspace),
+    _w: CurrentUser = Depends(require_scope_write),
 ) -> dict:
     """创建摘录：服务端按引用回读消息整合 Markdown，title 缺省自动生成。"""
     pool = get_pool()
@@ -265,6 +271,7 @@ async def rename_excerpt(
     excerpt_id: str,
     body: ExcerptPatchIn,
     scope: TenantScope = Depends(tenant_workspace),
+    _w: CurrentUser = Depends(require_scope_write),
 ) -> dict:
     """重命名（仅 title；content 不可改——快照语义，模型层入口拦截）。"""
     row = await excerpt_repo.update_title(
@@ -287,6 +294,7 @@ async def rename_excerpt(
 async def delete_excerpt(
     excerpt_id: str,
     scope: TenantScope = Depends(tenant_workspace),
+    _w: CurrentUser = Depends(require_scope_write),
 ) -> None:
     """删除摘录（不可恢复）。删除来源会话不影响摘录（解耦设计）。"""
     deleted = await excerpt_repo.delete(

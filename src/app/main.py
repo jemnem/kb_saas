@@ -47,7 +47,7 @@ _PROD_DIST = BASE_DIR / "src" / "web" / "dist"
 
 
 def _is_frontend_route(path: str) -> bool:
-    """SPA 前端路由白名单：/、/login（含子路径）、/kb（含子路径）。
+    """SPA 前端路由白名单：/、/login（含子路径）、/kb（含子路径）、/developer（MVP6 Stage 3）。
 
     catch-all 只对这里返回 index.html——兜得越宽，SPA 假 200 复发面越大。
     """
@@ -57,6 +57,8 @@ def _is_frontend_route(path: str) -> bool:
         or path.startswith("/login/")
         or path == "/kb"
         or path.startswith("/kb/")
+        or path == "/developer"
+        or path.startswith("/developer/")
     )
 
 
@@ -120,6 +122,22 @@ def _mount_prod_frontend(application: FastAPI) -> None:
         raise StarletteHTTPException(status_code=404)
 
 
+# D9：PAT 的 OpenAPI 安全方案声明——Agent 读 /openapi.json 即知两种凭证形态
+_SECURITY_SCHEMES = {
+    "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "登录获取的短时效 JWT（三段点分）",
+    },
+    "patBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "kb_ 前缀 PAT（开发者页生成，kb_ + 随机串，仅生成时明文可见一次）",
+    },
+}
+
+
 def create_app() -> FastAPI:
     application = FastAPI(
         title="kb-saas",
@@ -129,6 +147,17 @@ def create_app() -> FastAPI:
         docs_url="/docs",
         redoc_url=None,
     )
+    # D9 收尾：securitySchemes 声明 JWT 与 PAT（kb_ 前缀）两种 Bearer 凭证
+    _orig_openapi = application.openapi
+
+    def _openapi_with_schemes():
+        schema = _orig_openapi()
+        if schema is not None:
+            schema.setdefault("components", {})["securitySchemes"] = _SECURITY_SCHEMES
+        return schema
+
+    application.openapi = _openapi_with_schemes  # type: ignore[method-assign]
+
     register_middleware(application)        # 内部按 requestId → 日志 → CORS 排序
     register_exception_handlers(application)
     # 静态发现层（/llms.txt、/robots.txt、/sitemap.xml）：必须先于任何 catch-all

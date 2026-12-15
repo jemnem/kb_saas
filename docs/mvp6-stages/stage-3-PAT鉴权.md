@@ -137,4 +137,39 @@ CREATE INDEX idx_api_key_active ON api_key(user_id) WHERE revoked_at IS NULL;
 
 ## 实现记录
 
-（空——执行本 stage 后回填：migration 实际 DDL 偏差、写端点接线清单、pytest 数量、前端走查截图说明）
+（2026-12-15 回填）
+
+### Migration 实际 DDL 偏差
+
+无偏差：`migrations/012_api_key.sql` 与契约 DDL 逐字段一致（id/user_id/name/scope/key_hash/prefix/created_at/last_used_at/revoked_at + 双索引），已用 `scripts/migrate.py` 应用到本地 PG（5433/kb_saas），information_schema 验证通过。down 脚本 `migrations/down/012_api_key.down.sql` 文件存在且语法正确（drop 索引 → drop 表，含手动回退后删 schema_migrations 登记行说明），未执行（按任务要求）。
+
+### 写端点接线清单（require_scope_write，routers 内留注释式清单）
+
+| Router | 写端点 |
+|---|---|
+| kb.py | POST /kb（建库）、DELETE /kb/{kb_id}（删库） |
+| documents.py | POST /kb/{kb_id}/documents（上传）、PATCH /kb/{kb_id}/documents/{doc_id}/meta、DELETE /kb/{kb_id}/documents/{doc_id} |
+| query.py | PATCH /kb/{kb_id}/sessions/{session_id}（改名）、DELETE /kb/{kb_id}/sessions/{session_id}（删会话）；POST /kb/{kb_id}/query 属查询类（SSE 问答）**不挂**——只读 PAT 可提问 |
+| excerpts.py | POST /kb/{kb_id}/excerpts、PATCH /kb/{kb_id}/excerpts/{excerpt_id}、DELETE /kb/{kb_id}/excerpts/{excerpt_id} |
+| graph.py | 全 GET，无写端点 |
+
+实现要点：`InsufficientScopeError(ForbiddenError)` 子类（errors.py），code=INSUFFICIENT_SCOPE 继承 403，符合"异常类型即语义"设计；`last_used_at` 节流在 SQL 条件里原子完成（`last_used_at IS NULL OR <= now() - interval '60 seconds'`），无先读后写竞争窗口；PAT 分流 `token.startswith("kb_")` 在 `decode_access_token` 之前；CurrentUser 加 `auth_scope: str | None = None`（默认值保持 JWT 构造点/测试 fixture 零改动，全仓仅 deps.py 一个构造点）。
+
+### pytest 数量
+
+全量 102 条：**101 passed + 1 既有 flaky**（tests/unit/test_email_verification_repo.py::test_insert_and_get_active_code——PG 容器时钟比宿主机快约 7-9ms，该断言 `expires_at - now() <= 600s` 一侧零余量，实测偏移下基线同样失败，与本 stage 无关；单跑该文件 9/9 绿）。新增 tests/integration/test_api_keys.py 9 条测试函数全绿（覆盖测试计划 10 条，其中第 7 条 JWT 回归由全量承担）。
+
+### 前端走查
+
+- `npm run build`（vue-tsc -b + vite build）无 TS 错误；
+- vite dev（5174，5173 被占用）启动后 `/developer` 路由 200 返回 index.html，`/src/views/Developer.vue` 模块编译加载成功，未知路由仍 404（假 200 修复口径未破坏）；
+- **走查中修复一处路由可达性缺陷**：Stage 1 的 SPA 假 200 修复把前端路由做成白名单（vite.config.ts `isFrontendRoute` 与 main.py `_is_frontend_route` 同口径），`/developer` 未登记时 dev/prod 直达均 404——两处白名单已同步补 `/developer`；
+- UI 对照原型逐屏实现：page-head + 生成按钮、Keys 表格（prefix 副行/权限/状态 tag/吊销 link-btn）、空态、MCP 接入卡（占位符 ph 黄 ↔ 填入 filled 绿两态、Stage 4 上线 tag、dev-guide 提示）、API 文档卡（/docs、/openapi.json 行）、生成弹窗（scope 单选+hint）、成功弹窗（明文警示条+一键复制+meta）、吊销确认弹窗；D8 按原型实现——生成成功瞬间明文自动填入片段，成功弹窗关闭即销毁明文变量（plainKey=null 永不回显），来源 Key 吊销后片段回占位符；明文仅存组件局部 ref，不进 Pinia/localStorage/URL。浏览器 UI 自动化走查因沙箱 SSRF 策略无法访问 localhost，以 curl+构建+模块编译三层验证替代。
+
+### Agent 实用验收（8001 实测，15 步全 PASS）
+
+注册拿 JWT → 建读写/只读 PAT → 读写 PAT：列库 200 / 建库 201 / 上传 200 / 列文档 200 → 只读 PAT：列库/列文档 200，建库/上传/删库 403 INSUFFICIENT_SCOPE（details={scope:"read_only", required:"read_write"}）→ 吊销 204 → 吊销后调用 401 UNAUTHORIZED → 重复吊销 409 → /openapi.json securitySchemes 含 patBearer（http bearer，"kb_ 前缀 PAT…"）。
+
+### 日志红线实测
+
+短生命周期后端实测：完整明文 key（40+ 字符）在后端日志中出现 **0 次**；PAT 相关日志（已生成/认证通过/已吊销）只出现 prefix（12 字符）+ key_id + scope。源码 grep 无明文入日志调用点；logging.py SENSITIVE_KEYS（api_key/token/authorization）机制兜底仍在。

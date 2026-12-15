@@ -15,6 +15,11 @@ assistant + citations 快照（客户端断开也存已产出部分，正文与�
 
 会话（MVP3）：session_id 即 conversation_session.id，归属创建它的用户；
 提问带不存在/非本人的 session_id → 404；改名/删除接口按用户隔离。
+
+PAT scope 贯通（MVP6 Stage 3）：写端点统一挂 require_scope_write，只读 PAT
+403 INSUFFICIENT_SCOPE。本模块写端点清单（Stage 4 MCP 层复用同一判断）：
+PATCH /kb/{kb_id}/sessions/{session_id}（改名）、DELETE /kb/{kb_id}/sessions/{session_id}
+（删会话）。POST /kb/{kb_id}/query 属查询类（问答）不挂——只读 PAT 可提问。
 """
 
 from __future__ import annotations
@@ -28,7 +33,7 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.auth.deps import TenantScope, tenant_workspace
+from app.auth.deps import CurrentUser, TenantScope, require_scope_write, tenant_workspace
 from app.database import get_pool
 from app.deps import get_registry
 from app.config import settings
@@ -278,6 +283,7 @@ async def rename_session(
     session_id: str,
     body: SessionRenameIn,
     scope: TenantScope = Depends(tenant_workspace),
+    _w: CurrentUser = Depends(require_scope_write),
 ) -> dict:
     """会话改名（title_custom 置真，此后不被自动标题覆盖）。"""
     title = body.title.strip()
@@ -308,6 +314,7 @@ async def rename_session(
 async def delete_session(
     session_id: str,
     scope: TenantScope = Depends(tenant_workspace),
+    _w: CurrentUser = Depends(require_scope_write),
 ) -> None:
     """删除会话（消息外键级联清除）。摘录不受影响（D5）。"""
     deleted = await conversation_repo.delete_session(

@@ -36,10 +36,13 @@ const crumb = computed(() => {
     documents: '文档管理',
     chat: '智能问答',
     graph: '知识图谱',
+    developer: '开发者',
   }
   const base = titles[activeNav.value] ?? '知识库'
   const kb = ui.selectedKb?.name
-  return activeNav.value === 'kbs' || !kb ? base : `${base} · ${kb}`
+  return activeNav.value === 'kbs' || activeNav.value === 'developer' || !kb
+    ? base
+    : `${base} · ${kb}`
 })
 
 const initial = computed(() => (auth.user?.username ?? '?').charAt(0).toUpperCase())
@@ -47,6 +50,11 @@ const initial = computed(() => (auth.user?.username ?? '?').charAt(0).toUpperCas
 function go(nav: string) {
   if (nav === 'kbs') {
     router.push('/')
+    return
+  }
+  // developer 是顶级视图，不依赖选中的知识库
+  if (nav === 'developer') {
+    router.push('/developer')
     return
   }
   if (!ui.selectedKb) {
@@ -88,6 +96,10 @@ function doLogout() {
         <button class="nav-item" :class="{ active: activeNav === 'graph' }" @click="go('graph')">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="5" cy="6" r="2.2" /><circle cx="19" cy="6" r="2.2" /><circle cx="12" cy="18" r="2.2" /><path d="M6.6 7.6l4 8M17.4 7.6l-4 8M7.2 6h9.6" /></svg>
           知识图谱
+        </button>
+        <button class="nav-item" :class="{ active: activeNav === 'developer' }" @click="go('developer')">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="8" cy="16" r="4.2" /><path d="M11.2 12.8L20 4M15.5 8.5l3 3M18.5 5.5l2.2 2.2" /></svg>
+          开发者
         </button>
       </nav>
       <div class="side-foot">多租户知识库平台</div>
