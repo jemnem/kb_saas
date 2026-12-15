@@ -93,6 +93,10 @@ class Settings:
     # 验证码明文落 debug 列（dev smoke/e2e 取码用）：非 dev 环境强制无效
     email_code_debug_plaintext: bool = field(default=False)
 
+    # 站点公网地址（MVP6 Stage 1）：sitemap/canonical/og:url 的单一配置源。
+    # prod 必须配真实公网域名——Stage 7 公网 audit 的前置
+    site_public_url: str = field(default="http://localhost:8000")
+
 
 def _get(key: str, default: str | None = None) -> str:
     value = os.getenv(key, default)
@@ -153,6 +157,7 @@ def load_settings() -> Settings:
         email_code_daily_limit=int(_get("EMAIL_CODE_DAILY_LIMIT", "5")),
         rate_limit_email_code_per_minute=int(_get("RATE_LIMIT_EMAIL_CODE_PER_MINUTE", "5")),
         email_code_debug_plaintext=_get("EMAIL_CODE_DEBUG_PLAINTEXT", "").lower() in ("1", "true", "yes"),
+        site_public_url=_get("SITE_PUBLIC_URL", "http://localhost:8000"),
     )
 
 

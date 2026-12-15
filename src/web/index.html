@@ -4,6 +4,32 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="多租户知识库 SaaS：上传文档，LightRAG 引擎解析入图，用自然语言提问，回答带逐字引用。提供 REST API，可被 AI Agent 编程调用。"
+    />
+    <!-- og 标签组：og:url 与 canonical 均用 __SITE_URL__ 占位符，构建时由 VITE_SITE_URL 注入 -->
+    <meta property="og:title" content="知库 · kb-saas" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="__SITE_URL__/" />
+    <meta
+      property="og:description"
+      content="多租户知识库 SaaS：上传文档，LightRAG 引擎解析入图，用自然语言提问，回答带逐字引用。提供 REST API，可被 AI Agent 编程调用。"
+    />
+    <meta property="og:site_name" content="知库 kb-saas" />
+    <link rel="canonical" href="__SITE_URL__/" />
+    <!-- JSON-LD：SoftwareApplication（MVP6 不做定价页，不写 offers） -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "知库 kb-saas",
+        "description": "多租户知识库 SaaS：上传文档，LightRAG 引擎解析入图，用自然语言提问，回答带逐字引用。提供 REST API，可被 AI Agent 编程调用。",
+        "applicationCategory": "BusinessApplication",
+        "operatingSystem": "Web",
+        "url": "__SITE_URL__/"
+      }
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link
       href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@500;700;900&family=Noto+Sans+SC:wght@400;500;700&family=JetBrains+Mono:wght@400;600&display=swap"
@@ -13,6 +39,27 @@
   </head>
   <body>
     <div id="app"></div>
+    <noscript>
+      <!-- Agent 无 JS 抓取时的保底说明：产品定位 + 核心能力 + 机器可读入口 -->
+      <h1>知库 kb-saas</h1>
+      <p>
+        知库 kb-saas 是面向个人与团队的多租户知识库 SaaS：把散落在文档里的知识变成
+        可问答的资产。上传 TXT / Markdown / PDF 文档，LightRAG 引擎解析并构建实体
+        关系图，之后用自然语言提问即可获得带逐字引用的回答；知识按租户隔离、按
+        知识库组织。
+      </p>
+      <ul>
+        <li>文档入库：上传即解析，LightRAG 引擎构建知识图谱</li>
+        <li>自然语言问答：SSE 流式回答，带逐字引用与溯源</li>
+        <li>知识图谱：实体 / 关系只读查询与可视化</li>
+        <li>会话与摘录：多轮会话留存，摘录沉淀为 Markdown</li>
+      </ul>
+      <ul>
+        <li><a href="/llms.txt">/llms.txt — AI Agent 阅读入口</a></li>
+        <li><a href="/docs">/docs — API 文档（Swagger UI）</a></li>
+        <li><a href="/openapi.json">/openapi.json — 机器可读接口规范</a></li>
+      </ul>
+    </noscript>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -20,6 +20,9 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.responses import FileResponse, Response
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.staticfiles import StaticFiles
 
 from app.config import BASE_DIR, settings
 from app.database import close_pool, init_pool
@@ -29,6 +32,7 @@ from app.logging import configure_logging, get_logger
 from app.middleware import register_middleware
 from app.rag_registry import RagRegistry
 from app.routers.auth import router as auth_router
+from app.routers.discovery import router as discovery_router
 from app.routers.documents import router as documents_router
 from app.routers.excerpts import router as excerpts_router
 from app.routers.graph import router as graph_router
@@ -37,6 +41,23 @@ from app.routers.kb import router as kb_router
 from app.routers.query import router as query_router
 
 logger = get_logger(__name__)
+
+# prod 前端产物目录（vite build 输出，src/web/package.json 同仓构建）
+_PROD_DIST = BASE_DIR / "src" / "web" / "dist"
+
+
+def _is_frontend_route(path: str) -> bool:
+    """SPA 前端路由白名单：/、/login（含子路径）、/kb（含子路径）。
+
+    catch-all 只对这里返回 index.html——兜得越宽，SPA 假 200 复发面越大。
+    """
+    return (
+        path == "/"
+        or path == "/login"
+        or path.startswith("/login/")
+        or path == "/kb"
+        or path.startswith("/kb/")
+    )
 
 
 @asynccontextmanager
@@ -67,16 +88,51 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         logger.info("排空完成、实例已释放")
 
 
+def _mount_prod_frontend(application: FastAPI) -> None:
+    """prod：挂载 vite 构建产物 + 显式 catch-all（dev 不挂载，本地由 vite dev 服务前端）。
+
+    - StaticFiles 只管 /assets/*（vite 构建的带哈希资产），必须先于 catch-all 注册；
+    - catch-all 只对前端路由前缀（/、/login、/kb/）回 index.html，dist 内真实根级
+      文件（如 /favicon.svg）回原文件，其余未知路径抛 404 走统一 JSON 错误结构
+      ——这正是"未知路径不再回 HTML 壳"的假 200 修复；
+    - 顺序是生死线：discovery/docs/openapi 等显式路由先于此处注册，否则被吞。
+    """
+    dist = _PROD_DIST
+    dist_root = dist.resolve()
+
+    application.mount(
+        "/assets",
+        StaticFiles(directory=dist / "assets", check_dir=False),
+        name="spa_assets",
+    )
+
+    @application.get("/{full_path:path}", include_in_schema=False)
+    async def spa_fallback(full_path: str) -> Response:
+        # 前端路由前缀 → index.html（SPA 接管）
+        if full_path == "" or _is_frontend_route("/" + full_path):
+            return FileResponse(dist / "index.html", media_type="text/html")
+        # dist 内真实存在的根级文件（favicon.svg 等 public/ 产物）→ 原样返回；
+        # resolve 后必须仍在 dist 内，杜绝 ../ 路径穿越
+        candidate = (dist / full_path).resolve()
+        if candidate.is_file() and candidate.is_relative_to(dist_root):
+            return FileResponse(candidate)
+        # 其余未知路径 → 统一 JSON 404（全局异常处理器 StarletteHTTPException 分支）
+        raise StarletteHTTPException(status_code=404)
+
+
 def create_app() -> FastAPI:
     application = FastAPI(
         title="kb-saas",
         version="0.1.0",
         lifespan=lifespan,
-        docs_url=None if settings.app_env == "prod" else "/docs",
+        # D9：/docs 线上保留（Swagger UI）；安全边界在鉴权/限流/配额而非文档保密
+        docs_url="/docs",
         redoc_url=None,
     )
     register_middleware(application)        # 内部按 requestId → 日志 → CORS 排序
     register_exception_handlers(application)
+    # 静态发现层（/llms.txt、/robots.txt、/sitemap.xml）：必须先于任何 catch-all
+    application.include_router(discovery_router)
     application.include_router(health_router)
     application.include_router(auth_router)
     application.include_router(kb_router)
@@ -84,6 +140,8 @@ def create_app() -> FastAPI:
     application.include_router(excerpts_router)
     application.include_router(graph_router)
     application.include_router(query_router)
+    if settings.app_env == "prod":
+        _mount_prod_frontend(application)
     return application
 
 

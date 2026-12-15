@@ -161,4 +161,55 @@ curl -s http://localhost:5173/ | grep -E 'description|og:|canonical|JSON-LD|nosc
 
 ## 实现记录
 
-（空——执行本 stage 后回填：实际路由文件、catch-all 最终形态、curl 清单实测输出摘要）
+（MVP6 Stage 1 已实施，分支 feature/mvp6-agent-readiness）
+
+### 实际路由文件
+
+- `src/app/routers/discovery.py`（新建）：`GET /llms.txt`、`GET /robots.txt`、`GET /sitemap.xml`，均 `include_in_schema=False`、无 prefix、tag=`discovery`；Content-Type 分别为 `text/plain; charset=utf-8` / `text/plain; charset=utf-8` / `application/xml`；llms.txt 与 robots.txt 为模块常量定稿（契约文案），sitemap 由 `settings.site_public_url`（rstrip `/` 后拼 `/`、`/login`）+ `date.today().isoformat()` 生成 ISO `lastmod`。
+- `src/app/config.py`：`Settings.site_public_url`（env `SITE_PUBLIC_URL`，默认 `http://localhost:8000`）；`.env.example` 同步注释。
+- `src/app/main.py`：`docs_url="/docs"` 无条件（D9），`redoc_url=None`；`discovery_router` 第一个 include（先于一切 catch-all）；`_is_frontend_route()` 白名单（`/`、`/login` 及子路径、`/kb` 及子路径）；`app_env == "prod"` 时 `_mount_prod_frontend()`。
+
+### catch-all 最终形态（prod 才挂载，dev 不挂载）
+
+```python
+application.mount("/assets", StaticFiles(directory=dist / "assets", check_dir=False), name="spa_assets")
+
+@application.get("/{full_path:path}", include_in_schema=False)
+async def spa_fallback(full_path: str) -> Response:
+    if full_path == "" or _is_frontend_route("/" + full_path):
+        return FileResponse(dist / "index.html", media_type="text/html")
+    candidate = (dist / full_path).resolve()
+    if candidate.is_file() and candidate.is_relative_to(dist_root):   # favicon.svg 等根级产物，防 ../ 穿越
+        return FileResponse(candidate)
+    raise StarletteHTTPException(status_code=404)                     # 统一 JSON 404
+```
+
+顺序：显式 API/discovery 路由 → `Mount("/assets")` → catch-all（`Mount("/")` 全路径全匹配会互相遮蔽，故不能根挂载）。
+
+### vite 侧最终形态
+
+- `configureServer` 移入独立插件 `spa-fallback-guard`（**它是 Plugin hook，写在 `server` 配置对象里会被 vite 8 静默忽略**）；404 白名单 = 前端路由前缀 ∪ 发现文件 ∪ vite 内部资源（`/@vite`、`/@fs`、`/@id`、`/node_modules`、`/src`、`/__`、带扩展名请求），其余直接 404，抢在 `htmlFallbackMiddleware` 之前（vite 8 注册顺序：configureServer hooks → proxy → static → htmlFallback → indexHtml）。
+- `site-url` 插件 `transformIndexHtml: { order: "pre" }`：dev 管线为 `preHooks → 内置 devHtmlHook（URL 重写）→ normalHooks → postHooks`，必须先替换出 `http://` 绝对 URL 才不被内置重写加前导 `/`（normal 顺序实测 canonical 变成 `/http://...`）。
+- `server.proxy`：`/llms.txt`、`/robots.txt`、`/sitemap.xml` → `VITE_API_BASE_URL`；`VITE_SITE_URL`（`src/web/.env`、`.env.example` 均补 `http://localhost:5173`）注入 `__SITE_URL__`。
+
+### 测试与 curl 清单实测
+
+- pytest 全量：`88 passed in 28.02s`（含新增 `tests/integration/test_discovery.py` 6 条；单独跑 6 passed）。prod 形态测试用 `dataclasses.replace(settings, app_env="prod")`（冻结 dataclass 不能直接 setattr）+ monkeypatch `main.settings` / `main._PROD_DIST`（tmp dist 含最小 index.html+assets/）。
+- 后端 curl 清单（8000 被旧代码进程占用，按预案用 8001 验证新代码；行为同 8000）：
+  - `/llms.txt` → `200 text/plain; charset=utf-8`，四章节齐全（含 "## When to use"）；
+  - `/robots.txt` → `200 text/plain; charset=utf-8`，五个 AI 爬虫 UA 段 + `User-agent: *` + `Disallow: /kb`；
+  - `/sitemap.xml` → `200 application/xml`，urlset 含 `http://localhost:8000/` 与 `/login`，`lastmod=2026-12-15`；
+  - `/foo-bar` → `404 application/json`，`{"code":"NOT_FOUND","message":"资源不存在","requestId":"…"}`，非 HTML；
+  - `/docs` → `200 text/html`；`/openapi.json` → `200 application/json`。
+- vite dev curl 清单（5173 被用户旧 vite 占用，用 5174 `--bypass-lock` 验证新配置；vite 8 command-lock 禁止同项目双 dev 进程）：
+  - `/foo-bar` → `404 text/plain`（假 200 消除）；`/`、`/login`、`/kb/123/documents` → `200 text/html`；`/@vite/client`、`/favicon.svg` → `200`；
+  - 首页 grep `description|og:|canonical|JSON-LD|noscript` 五项全命中，canonical=`http://localhost:5173/`（`__SITE_URL__` 注入干净）；
+  - `/llms.txt`、`/robots.txt`、`/sitemap.xml` → 经代理返回后端真实内容（响应头 `server: uvicorn`；因 8000 是旧代码进程，验证时以环境变量 `VITE_API_BASE_URL=http://localhost:8001` 临时指向新代码，默认配置在 8000 重启后即生效）。
+
+### 与蓝本偏差点
+
+1. `StaticFiles(directory=dist, html=True)` 根挂载不可行：`Mount("/")` 对一切路径全匹配，与 catch-all 必然互相遮蔽（谁在前谁吞掉对方）。实际挂 `/assets`（vite 产物目录）+ catch-all 内对 dist 根级真实文件（`/favicon.svg` 等 public/ 产物）做存在性放行（resolve 后限制在 dist 内防穿越），其余未知路径抛 404 JSON——测试计划第 5 条三种路径实测通过。
+2. `configureServer` 必须写成插件 hook（vite 8 实测：写在 `server` 配置对象里不生效），蓝本"configureServer 钩子"以插件形式落地。
+3. `transformIndexHtml` 需 `order: "pre"`，蓝本未提及顺序；晚于内置 devHtmlHook 会把相对形态占位符重写成 `/http://...`。
+4. prod app 测试构造方式：冻结 dataclass 用 `dataclasses.replace` 生成 prod settings，未直接 monkeypatch `settings.app_env`。
+5. 本机 8000/5173 已有旧代码进程（未杀），验收在 8001/5174 完成；vite 8 同项目双 dev 进程需 `--bypass-lock`。
