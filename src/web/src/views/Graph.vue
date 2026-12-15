@@ -3,7 +3,7 @@
  * 知识图谱页（MVP3 Stage 3）：Canvas 力导向图 + 星空视觉 + 搜索/详情面板。
  *
  * - 数据源：三个只读接口（api/graph.ts）——总览取关联度前 50，其余靠
- *   「展开邻居 / 搜索定位」按需加载；按 id 去重合并，边按 src+tgt 去重
+ *   「搜索定位」按需加载（点关联实体自动加载不在画布的对端）；按 id 去重合并，边按 src+tgt 去重
  * - 渲染：移植原型 mvp3-prototype.html 的命中拾取 / 相机 / 标签碰撞逻辑；
  *   画布内部状态（节点位置、相机、力导向 alpha）全用普通对象，只有 UI 需要
  *   的少量状态（选中面板、层级开关、可见数统计）做成响应式
@@ -125,8 +125,7 @@ const emptyState = ref(false)
 const panel = ref<PanelData | null>(null)
 const descFull = ref(false) // 走查增强 #3：详情描述默认收起，切换选中项时复位
 watch(panel, () => (descFull.value = false))
-// 关联实体展示档位：Top 10（默认）/ 自定义条数，跨实体保持；列表按关联度排序后截断
-const relTopMode = ref<'top' | 'custom'>('top')
+// 关联实体展示条数：Top N（默认 5），跨实体保持；列表按关联度排序后截断，输入即生效
 const relCustomN = ref(5)
 
 /** 关联实体按关联度排序：对端影响面（branch_weight，与总览同口径）→ 边权重 → 对端度数 → 名称稳定兜底 */
@@ -145,7 +144,7 @@ const panelRels = computed(() => {
     if (dg) return dg
     return a.otherLabel.localeCompare(b.otherLabel)
   })
-  const n = relTopMode.value === 'top' ? 10 : Math.max(1, Math.min(99, Math.floor(relCustomN.value) || 1))
+  const n = Math.max(1, Math.min(99, Math.floor(relCustomN.value) || 1))
   return list.slice(0, n)
 })
 const panelRelsTotal = computed(() => (panel.value && panel.value.kind === 'node' ? panel.value.rels.length : 0))
@@ -748,10 +747,11 @@ function selectEdge(i: number) {
   }
 }
 
-/** 关联实体名点击：跳到对端实体详情，画布相机对准 + 脉冲高亮对端（探索闭环）；对端未加载时引导先展开 */
+/** 关联实体名点击：对端在画布 → 跳到对端详情（相机对准 + 脉冲高亮）；
+ *  不在画布 → 自动定位加载（expand 一层邻居后跳转），探索不被打断 */
 function jumpRelated(r: { otherId: string; otherLabel: string }) {
   if (byId.get(r.otherId)) selectNode(r.otherId, { pulse: true })
-  else toast(`「${r.otherLabel}」未加载到画布，可展开邻居或搜索定位后再跳转`, 'warn')
+  else void locateEntity(r.otherLabel)
 }
 
 function clearSelection() {
@@ -775,12 +775,6 @@ function clearSelection() {
  *  与画布 300 上限多重收敛。 */
 const expandDepth = ref<1 | 2 | 3>(2)
 const EXPAND_LIMIT = 120
-/** 展开分批档位：首展 40 防一次性铺满画面，继续展开递增取增量。后端 limit 是
- *  全局 TopN 非游标——固定 limit 重复展开只会拿到同一批子集，递增才有新邻居 */
-const EXPAND_BATCH = [40, 100, 200] as const
-const expandOriginId = ref<string | null>(null) // 分批上下文：最近一次面板展开的对象
-let expandBatch = 0 // 命中 EXPAND_BATCH 的档位
-const canExpandMore = ref(false) // 最近一次展开仍有未加载存量 → 详情面板出「继续展开」
 
 /** 请求跳数：N 层含目标 → N-1 跳，引擎最小 1 */
 const expandHops = computed<1 | 2 | 3>(() => Math.max(1, expandDepth.value - 1) as 1 | 2 | 3)
@@ -797,68 +791,6 @@ watch(expandDepth, (d) => {
   applyDepthFilter()
   toast(`已切换为 ${d} 层视图：距「${byId.get(originId)?.id ?? ''}」超出 ${d} 层的实体已隐藏`)
 })
-
-/** 详情面板「展开邻居」按钮入口（面板里只存 id，回到画布数据取节点） */
-function expandFromPanel() {
-  const p = panel.value
-  if (!p || p.kind !== 'node') return
-  const n = byId.get(p.id)
-  if (n) void expandFromNode(n)
-}
-
-async function expandFromNode(n: CanvasNode) {
-  if (nodes.length >= MAX_NODES) {
-    toast(`画布节点已达 ${MAX_NODES} 上限，请缩小范围`, 'warn')
-    return
-  }
-  // 换了展开对象重置批次；同一节点继续展开按 40→100→200 递增取增量
-  if (expandOriginId.value !== n.id) {
-    expandOriginId.value = n.id
-    expandBatch = 0
-  }
-  const limit = EXPAND_BATCH[Math.min(expandBatch, EXPAND_BATCH.length - 1)]
-  const kbAtReq = kbId.value
-  let data: GraphData
-  try {
-    data = stripToHops(await graphApi.expand(kbId.value, n.id, expandHops.value, limit), n.id)
-  } catch (err) {
-    toast(friendlyMessage(err), 'err')
-    return
-  }
-  if (kbAtReq !== kbId.value) return // 请求期间已切库：旧库展开结果不入画
-  const { addedNodes, addedEdges } = mergeGraph(data, n)
-  // 记录展开原点并按当前层级重算可见范围：已画出来的第 N+1 层节点会被隐藏
-  originId = n.id
-  applyDepthFilter()
-  // 分批判定：只有「本批返回数顶满档位」才代表递增 limit 有增量——is_truncated 的
-  // 后端语义是引擎深度边界/配额分流截断，同 depth 递增 limit 拿不到那些节点
-  // （实测 32 实体库 limit 40/100/200 返回同一 21 节点子集且恒 truncated），
-  // 拿它判批会让「继续展开」永远在且点击永远零增量；画布顶满则不再给入口
-  const hasMore = data.nodes.length >= limit && nodes.length < MAX_NODES
-  if (hasMore) expandBatch = Math.min(expandBatch + 1, EXPAND_BATCH.length - 1)
-  canExpandMore.value = hasMore
-  if (addedNodes || addedEdges) {
-    toast(
-      hasMore
-        ? `已展开 ${addedNodes} 个新邻居，仍有存量可「继续展开」`
-        : `已展开邻居：画面 ${updateShownCountAndTotal()} 个实体 / 共 ${totalCount.value} 个`,
-    )
-  } else if (expandDepth.value === 1) {
-    // 1 层视图被 stripToHops 裁到只剩目标：不加节点是展示口径，明确说清不是没反应
-    toast('1 层视图只显示目标本身，切到 2/3 层可展开邻居', 'warn')
-  } else if (hasMore) {
-    // 本批返回的邻居已全部在画面上：递增 limit 再请求才有增量（全局 TopN 非游标）
-    toast('该实体的邻居还有存量，点「继续展开」加载下一批', 'warn')
-  } else {
-    toast('该实体的邻居已全部加载')
-  }
-}
-
-/** 展开提示里的「画面 N 个」用筛选后的可见数 */
-function updateShownCountAndTotal(): number {
-  updateShownCount()
-  return shownCount.value
-}
 
 /** 搜索结果 / ?focus= 定位：expand 按当前层数取子图 → 居中 + 脉冲高亮。
  *  isolated=true（溯源跳转，2026-12-14 定稿）：**替换**画布——清掉总览残留，
@@ -891,13 +823,10 @@ async function locateEntity(label: string, isolated = false) {
     else selectNode(label, { focus: true, pulse: true })
     return
   }
-  // 定位成功即成为新的展开原点：以它为根按当前层数重筛画面。
-  // 定位是独立展开入口（EXPAND_LIMIT 一次到位），分批上下文作废，面板再展开从头计批
+  // 定位成功即成为新的展开原点：以它为根按当前层数重筛画面
   originId = label
   applyDepthFilter()
   syncStats(data)
-  expandOriginId.value = null
-  canExpandMore.value = false
   selectNode(label, { focus: true, pulse: true })
   if (!before) toast(`已定位「${label}」：画面 ${shownCount.value} 个实体`)
 }
@@ -1431,10 +1360,6 @@ function resetCanvasData() {
   pulse = null
   hoverNode = null
   hoverEdge = null
-  // 分批展开上下文一并作废，避免残留「继续展开」指向已清空的节点
-  expandOriginId.value = null
-  expandBatch = 0
-  canExpandMore.value = false
 }
 
 /** 绘制一批总览数据：清场 → 合并 → 预收敛 → 静止居中 */
@@ -1721,18 +1646,10 @@ onBeforeUnmount(() => {
         </div>
         <div class="gp-sub-row">
           <span class="gp-sub">关联实体（{{ panelRelsTotal }}）</span>
-          <div class="gp-topn" title="按关联度排序取前 N 条展示">
-            <button :class="{ active: relTopMode === 'top' }" @click="relTopMode = 'top'">Top 10</button>
-            <button :class="{ active: relTopMode === 'custom' }" @click="relTopMode = 'custom'">自定义</button>
-            <input
-              v-if="relTopMode === 'custom'"
-              v-model.number="relCustomN"
-              class="gp-topn-n"
-              type="number"
-              min="1"
-              max="99"
-            />
-          </div>
+          <label class="gp-topn" title="按关联度排序取前 N 条，输入即生效">
+            <span>Top</span>
+            <input v-model.number="relCustomN" class="gp-topn-n" type="number" min="1" max="99" />
+          </label>
         </div>
         <div
           v-for="r in panelRels"
@@ -1753,15 +1670,6 @@ onBeforeUnmount(() => {
         <div v-if="panelRelsTotal > panelRels.length" class="gp-rel-more">
           已按关联度取前 {{ panelRels.length }} 条，共 {{ panelRelsTotal }} 条
         </div>
-        <button class="gp-expand" @click="expandFromPanel">⊕ 展开邻居（按需加载）</button>
-        <!-- 分批展开：上一批被截断且画布未顶满时给出继续入口，重复点击幂等（按 id 去重） -->
-        <button
-          v-if="canExpandMore && panel.id === expandOriginId"
-          class="gp-expand"
-          @click="expandFromPanel"
-        >
-          ⊕ 继续展开更多邻居（下一批）
-        </button>
       </template>
       <template v-else-if="panel && panel.kind === 'edge'">
         <div class="gp-title">{{ panel.keywords || '关系' }}</div>

@@ -374,7 +374,7 @@
   background: rgba(159, 208, 255, 0.18);
   border-color: rgba(159, 208, 255, 0.55);
 }
-/* 关联实体标题行：标题 + Top 10 / 自定义条数分段控件（按关联度截断，不全量铺开） */
+/* 关联实体标题行：标题 + Top N 输入（按关联度截断，输入即生效） */
 .gp-sub-row {
   display: flex;
   align-items: center;
@@ -390,28 +390,12 @@
   padding: 0;
 }
 .gp-topn {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 2px;
-  background: rgba(255, 255, 255, 0.07);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 6px;
-  padding: 2px;
-}
-.gp-topn button {
-  padding: 2px 7px;
+  gap: 5px;
   font-size: 11px;
-  font-family: inherit;
-  border: none;
-  background: transparent;
-  cursor: pointer;
   color: rgba(255, 255, 255, 0.55);
-  border-radius: 4px;
-  transition: 0.12s;
-}
-.gp-topn button.active {
-  background: var(--brand);
-  color: #fff;
+  cursor: default;
 }
 .gp-topn-n {
   width: 44px;
@@ -439,22 +423,6 @@
   font-size: 11px;
   color: rgba(255, 255, 255, 0.4);
   padding: 6px 10px 0;
-}
-.gp-expand {
-  width: 100%;
-  margin-top: 16px;
-  padding: 8px;
-  border-radius: 7px;
-  cursor: pointer;
-  font-size: 12px;
-  background: rgba(63, 208, 140, 0.12);
-  border: 1px dashed rgba(63, 208, 140, 0.45);
-  color: #7dffbe;
-  transition: 0.15s;
-}
-.gp-expand:hover {
-  background: rgba(63, 208, 140, 0.22);
-  color: #fff;
 }
 /* 走查增强 #3：详情描述收起（5 行截断）+ 查看/收起按钮 */
 .gp-desc.clamp {
