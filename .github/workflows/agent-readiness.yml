@@ -1,0 +1,17 @@
+# 门禁样例：Ora agent-readiness audit（MVP6 Stage 7）。
+# 注意：AUDIT_URL 需公网部署后配置（repo secret），本地/内网地址扫描无意义；
+# --min-score 值进 repo variable AX_MIN_SCORE，随评分提升逐步上调。
+name: agent-readiness
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 1"   # 每周一 03:00 UTC
+jobs:
+  ax-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ora agent-readiness audit
+        env:
+          AUDIT_URL: ${{ secrets.AUDIT_URL }}
+        run: npx ax@0.20 audit "$AUDIT_URL" --min-score "${{ vars.AX_MIN_SCORE || 40 }}"

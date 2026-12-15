@@ -125,4 +125,17 @@ jobs:
 
 ## 实现记录
 
-（空——执行本 stage 后回填：pytest 最终数量、smoke 输出、audit 基线/终值、CI 首跑结果、报告链接）
+- **pytest 全量**：（占位——主窗口回填最终数量）
+- **smoke 7 步**（`scripts/smoke_mvp6.sh` 新建；本地 2026-12-15 跑通，BASE=http://localhost:8001，7/7 PASS）：
+  - 步骤 1：GET /health → 200；
+  - 步骤 2：/llms.txt、/robots.txt（text/plain）、/sitemap.xml（application/xml）、/docs、/openapi.json（含 patBearer 安全方案）全 200；未知路径 → 404 统一 JSON（非 HTML 壳，假 200 复查过）；
+  - 步骤 3：注册（@test-smoke.example.org 独立后缀）→ 登录 → 建库 → 上传 txt → 轮询 processed；
+  - 步骤 4：SSE 事件 meta/citations/token/done 齐全，回答含引用（chunks=1），会话历史 user/assistant 完整且 assistant 带 citations 快照；
+  - 步骤 5：API 创建只读 Key → curl `Bearer kb_…` 列库 200 → 写端点 403 INSUFFICIENT_SCOPE（details={scope, required}）→ 吊销后 401 UNAUTHORIZED；
+  - 步骤 6：curl+JSON-RPC 对 POST /mcp initialize（serverInfo.name=kb-saas）→ tools/list 恰好 4 工具、无删除类 → 读写 PAT kb_query 返回非空答案带引用；
+  - 步骤 7：POST /kb/{id}/query/job → 202 → 轮询 completed（answer 非空 + citations）→ 清理删库与吊销读写 PAT 均 204；
+  - 实现要点：纯 curl+python3（不依赖 pytest 夹具）；验证码经 `EMAIL_CODE_DEBUG_PLAINTEXT=1` 落库回读（同 check_stage5_e2e.py 惯例）；每步失败即 exit 非零（set -euo pipefail）；步骤 4/6/7 真实生成各限 60s；临时资源测完自清理；
+  - 已知 papercut（记录不改）：POST `/mcp`（无斜杠）被 mount 子 app redirect_slashes 回 307 → `/mcp/`；官方 SDK 客户端按规范跟随同源 307（保留方法+请求体），真实挂载不受影响，脚本以 `curl -L` 等价模拟。
+- **CI 门禁样例**：`.github/workflows/agent-readiness.yml` 已落盘（stage 文档 YAML 原样 + 文件头注明"AUDIT_URL 需公网部署后配置"；仓库未启用 CI，样例随报告交付）。
+- **audit 基线/终值**：（占位——公网部署后回填）
+- **CI 首跑结果 / 报告链接**：（占位——主窗口回填）
