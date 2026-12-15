@@ -18,7 +18,8 @@ asyncio.Queue 从后台生成任务转发给客户端。断开语义反转：客
   POST /kb/{kb_id}/query/job → 202 {job_id, status:"pending", conversation_id}
   （限流/配额"提交即计"，429 带头族；kb 越权 403；session 404）
   GET  /queries/{job_id}     → 200 {job_id, status, conversation_id} + completed:
-  answer/citations；failed: error。非本人/不存在 → 404。
+  answer/citations；failed: error。非本人/不存在 → 404。轮询限流 poll
+  （Stage 7 决策 30/min）：归属校验先于限流，参数级 404 不烧窗口。
 
 会话（MVP3）：session_id 即 conversation_session.id，归属创建它的用户；
 提问带不存在/非本人的 session_id → 404；改名/删除接口按用户隔离。
@@ -254,7 +255,7 @@ async def query_kb(
     )
 
 
-@job_router.get("/queries/{job_id}", responses=err_responses(401, 404))
+@job_router.get("/queries/{job_id}", responses=err_responses(401, 404, 429))
 async def get_query_job(
     job_id: str,
     user: CurrentUser = Depends(current_user),
@@ -263,7 +264,10 @@ async def get_query_job(
 
     结果正文从 conversation_message 读（单一事实来源，assistant 落库与
     mark_completed 同事务保证原子可见）；轮询已完成的 job 幂等返回。
-    非本人/不存在/非法 UUID 一律 404（不暴露存在性）。只读端点，不限流。
+    非本人/不存在/非法 UUID 一律 404（不暴露存在性）。限流 poll（30/min）
+    挂在归属校验之后——先 404 后 429（"参数级 404 不烧窗口"同款原则）；
+    429 走全局处理器带 Retry-After/RateLimit 头族，kind=poll 独立窗口，
+    与提交限流同账本不同类。
     """
     try:
         uuid.UUID(job_id)  # 非法 UUID 按不存在处理，不让 asyncpg 报 500
@@ -274,6 +278,13 @@ async def get_query_job(
     )
     if row is None:
         raise NotFoundError("任务不存在")
+    # 归属校验通过才计限流（rate_limit_window.kind 是自由 TEXT，poll 直接可用）
+    await enforce_rate_limit(
+        get_pool(),
+        user.tenant_id,
+        "poll",
+        per_minute=settings.rate_limit_poll_per_minute,
+    )
     out: dict = {
         "job_id": str(row["id"]),
         "status": row["status"],

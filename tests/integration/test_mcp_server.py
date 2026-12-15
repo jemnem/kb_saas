@@ -180,6 +180,10 @@ async def test_tools_list_contract(client, owner, mcp_factory):
             props = kb_query.inputSchema["properties"]
             assert props["kb_id"]["type"] == "string" and props["query"]["type"] == "string"
             assert set(kb_query.inputSchema.get("required", [])) == {"kb_id", "query"}
+            # 可选续话令牌（Stage 7 决策）：类型化 + 描述，不进 required
+            conv = props["conversation_id"]
+            assert conv.get("type") == "string" or "string" in str(conv.get("anyOf", "")), conv
+            assert "续话令牌" in conv.get("description", ""), conv
 
             upload = by_name["kb_upload_document"]
             props = upload.inputSchema["properties"]
@@ -336,6 +340,133 @@ async def test_kb_query_aggregation_and_rest_interop(client, app_runtime, owner,
     assert msgs[0]["content"] == "MCP 可以提问吗"
     assert msgs[1]["content"] == "MCP 聚合 答案"
     assert msgs[1]["citations"] == fake_citations
+
+
+# ---------- 测试 5 续：kb_query 续话令牌 conversation_id（同会话多轮闭环） ----------
+
+
+async def test_kb_query_conversation_continuation(client, app_runtime, owner, mcp_factory, monkeypatch):
+    """带 conversation_id 连调两次 kb_query：两轮落同一 conversation、第二轮
+    注入第一轮历史（续话闭环）；REST 消息接口可见完整两轮（与 REST 互通）。"""
+    from app.services import query_service
+
+    seen_histories: list[list[dict]] = []
+
+    async def _fake_citations(registry, rag, workspace, query, history, opts):
+        seen_histories.append([dict(m) for m in history])
+        return None, None
+
+    async def _fake_stream(registry, rag, workspace, query, param):
+        yield "第一答" if query == "第一问" else "第二答"
+
+    monkeypatch.setattr(query_service, "retrieve_citations", _fake_citations)
+    monkeypatch.setattr(query_service, "stream_answer", _fake_stream)
+
+    H = owner["headers"]
+    kb_id = await _new_kb(client, H, "MCP 续话库")
+    pat = await _mk_key(client, H, "续话", scope="read_only")
+
+    async with _open_session(mcp_factory, pat) as (read, write, _):
+        async with ClientSession(read, write) as s:
+            await s.initialize()
+            # 第一轮：不传 conversation_id → 新建会话（既有行为零变化）
+            res1 = await s.call_tool("kb_query", {"kb_id": kb_id, "query": "第一问"})
+            assert not res1.isError, res1.content
+            p1 = _payload(res1)
+            assert p1["answer"] == "第一答", p1
+            cid = p1["conversation_id"]
+            assert cid, "conversation_id 不应为空"
+
+            # 第二轮：把返回的 conversation_id 原样传入 → 同一 conversation
+            res2 = await s.call_tool(
+                "kb_query", {"kb_id": kb_id, "query": "第二问", "conversation_id": cid}
+            )
+            assert not res2.isError, res2.content
+            p2 = _payload(res2)
+            assert p2["answer"] == "第二答", p2
+            assert p2["conversation_id"] == cid, p2
+
+    # 续话闭环：第一轮历史为空（新会话），第二轮已注入第一轮 user+assistant
+    assert seen_histories[0] == [], seen_histories
+    assert [m["role"] for m in seen_histories[1]] == ["user", "assistant"], seen_histories
+    assert seen_histories[1][0]["content"] == "第一问"
+    assert seen_histories[1][1]["content"] == "第一答"
+
+    # REST 互通：同一 conversation 四条消息（两轮完整落库）
+    r = await client.get(f"/kb/{kb_id}/sessions/{cid}/messages", headers=H)
+    assert r.status_code == 200, r.text
+    msgs = r.json()
+    assert [m["role"] for m in msgs] == ["user", "assistant", "user", "assistant"]
+    assert [m["content"] for m in msgs] == ["第一问", "第一答", "第二问", "第二答"]
+
+
+# ---------- 测试 5 续：conversation_id 非法/越权（与 REST 会话 404 语义一致） ----------
+
+
+async def test_kb_query_invalid_conversation_id(client, app_runtime, owner, mcp_factory, monkeypatch):
+    """conversation_id 不存在/他人会话/格式非法 → 工具错误 code=NOT_FOUND
+    （ensure_session 归属校验，语义同 REST 404；走 isError=true 不炸协议层）。"""
+    from app.services import query_service
+
+    async def _fake_citations(registry, rag, workspace, query, history, opts):
+        return None, None
+
+    async def _fake_stream(registry, rag, workspace, query, param):
+        yield "ok"
+
+    monkeypatch.setattr(query_service, "retrieve_citations", _fake_citations)
+    monkeypatch.setattr(query_service, "stream_answer", _fake_stream)
+
+    _app, pool = app_runtime
+    H = owner["headers"]
+    kb_id = await _new_kb(client, H, "续话校验库")
+    pat = await _mk_key(client, H, "续话校验", scope="read_only")
+
+    # 他人真实会话：独立用户注册 + 建库 + 直插 conversation_session（跨租户越权样本）
+    name = f"m_{uuid.uuid4().hex[:10]}"
+    email = f"{name}@example.org"
+    await request_email_code(client, email)
+    r = await client.post(
+        "/auth/register",
+        json={"email": email, "code": TEST_CODE, "username": name, "password": "passw0rd123"},
+    )
+    assert r.status_code == 201, r.text
+    peer_headers = {"Authorization": f"Bearer {r.json()['access_token']}"}
+    peer_kb = await _new_kb(client, peer_headers, "他人续话库")
+    peer = await pool.fetchrow(
+        'SELECT id AS user_id, tenant_id FROM "user" WHERE email=$1', email
+    )
+    foreign_conv = str(
+        await pool.fetchval(
+            "INSERT INTO conversation_session (tenant_id, user_id, kb_id) "
+            "VALUES ($1, $2, $3) RETURNING id",
+            peer["tenant_id"], peer["user_id"], uuid.UUID(peer_kb),
+        )
+    )
+
+    async with _open_session(mcp_factory, pat) as (read, write, _):
+        async with ClientSession(read, write) as s:
+            await s.initialize()
+            # 不存在的会话
+            res = await s.call_tool(
+                "kb_query",
+                {"kb_id": kb_id, "query": "幽灵会话", "conversation_id": str(uuid.uuid4())},
+            )
+            assert _error_code(res) == "NOT_FOUND"
+            # 他人会话（跨租户按不存在处理，不暴露存在性）
+            res = await s.call_tool(
+                "kb_query",
+                {"kb_id": kb_id, "query": "越权会话", "conversation_id": foreign_conv},
+            )
+            assert _error_code(res) == "NOT_FOUND"
+            # 格式非法（非 UUID 串按不存在处理，不让 asyncpg 报 500）
+            res = await s.call_tool(
+                "kb_query",
+                {"kb_id": kb_id, "query": "垃圾串", "conversation_id": "not-a-uuid"},
+            )
+            assert _error_code(res) == "NOT_FOUND"
+            body = _payload(res)
+            assert set(body) == {"code", "message", "requestId"}, body
 
 
 # ---------- 测试 6：限流贯通（per_minute 压到 1 → 第二次 RATE_LIMITED + retry_after） ----------

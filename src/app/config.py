@@ -76,6 +76,8 @@ class Settings:
     quota_upload_per_day: int = field(default=50)
     rate_limit_query_per_minute: int = field(default=10)
     rate_limit_upload_per_minute: int = field(default=30)
+    # 查询结果轮询（GET /queries/{job_id}）：归属校验（404）先于限流，独立 poll 窗口
+    rate_limit_poll_per_minute: int = field(default=30)
     # SMTP 发信（注册验证码）：飞书企业邮箱；host/user/password 留空则回落控制台 mock
     smtp_host: str = field(default="")
     smtp_port: int = field(default=465)
@@ -145,6 +147,7 @@ def load_settings() -> Settings:
         quota_upload_per_day=int(_get("QUOTA_UPLOAD_PER_DAY", "50")),
         rate_limit_query_per_minute=int(_get("RATE_LIMIT_QUERY_PER_MINUTE", "10")),
         rate_limit_upload_per_minute=int(_get("RATE_LIMIT_UPLOAD_PER_MINUTE", "30")),
+        rate_limit_poll_per_minute=int(_get("RATE_LIMIT_POLL_PER_MINUTE", "30")),
         smtp_host=_get("SMTP_HOST", ""),
         smtp_port=int(_get("SMTP_PORT", "465")),
         smtp_user=_get("SMTP_USER", ""),

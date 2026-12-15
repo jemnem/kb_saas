@@ -139,3 +139,7 @@ jobs:
 - **CI 门禁样例**：`.github/workflows/agent-readiness.yml` 已落盘（stage 文档 YAML 原样 + 文件头注明"AUDIT_URL 需公网部署后配置"；仓库未启用 CI，样例随报告交付）。
 - **audit 基线/终值**：（占位——公网部署后回填）
 - **CI 首跑结果 / 报告链接**：（占位——主窗口回填）
+- **用户决策项（2026-12-15，Stage 7 review 后补实施）**：
+  - **轮询限流 30/min**：GET /queries/{job_id} 挂 `enforce_rate_limit(kind="poll", per_minute=rate_limit_poll_per_minute)`（config 新增 `RATE_LIMIT_POLL_PER_MINUTE=30`，.env.example 已补注释；rate_limit_window.kind 为自由 TEXT，poll 独立窗口与 query 提交限流同账本不同类）。顺序遵循仓库"参数级 404 不烧窗口"原则：非法 UUID / 非本人 job 一律 404 先行，归属校验通过才计限流；429 走全局 RateLimitError 处理器自动带 Retry-After/RateLimit-* 完整头族。端点 responses 补 429 声明、docstring 去掉"不限流"自述；error-codes.md RATE_LIMITED 触发场景补"查询结果轮询（poll）"。测试：test_query_job.py 新增 test_poll_rate_limit_429_headers（404 不烧窗口 → 200 计数 → 429 带完整头族 + 回滚语义）。
+  - **MCP kb_query 续话令牌 conversation_id**（用户决策"方案 1"：工具入参/出参同名自洽，不叫 session_id）：inputSchema 增可选 `conversation_id`（Annotated+Field 描述"续话令牌：首次调用不传……"，不进 required），工具描述补续话说明。实现为工具层一层命名映射（入参 conversation_id → 服务层 session_id 参数名不动）：不传 = 新建会话（既有行为零变化，返回结构不变）；传值复用，不存在/非本人/不属于该 kb → ensure_session 归属校验 NotFoundError → _biz_result isError=true，code=NOT_FOUND 与 REST 404 语义一致。测试：test_mcp_server.py 新增 test_kb_query_conversation_continuation（两次调用同 conversation、第二轮注入第一轮历史、REST 可见完整两轮）与 test_kb_query_invalid_conversation_id（不存在/越权/非法格式 → NOT_FOUND）；test_tools_list_contract 补 conversation_id schema 类型化+描述断言。
+  - **create_session 独立工具**：进 Backlog 不实现（conversation_id 续话令牌已覆盖 Agent 多轮诉求，无需额外建会话工具）。

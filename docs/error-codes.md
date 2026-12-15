@@ -24,7 +24,7 @@
 | `INSUFFICIENT_SCOPE` | 403 | 凭证作用域不足：只读 PAT 调写端点（REST 或 MCP 写工具，如 kb_upload_document）、只读 PAT 管理 API Key | `当前令牌为只读作用域，无法执行该操作` | 不重试；改用 read_write Key 或 Web 登录态（JWT） |
 | `NOT_FOUND` | 404 | 资源不存在或已删除（kb/文档/摘录/会话），含路由不存在与他人资源按不存在处理 | `知识库不存在` / `资源不存在` | 核对 id；列表接口重新拉取现状 |
 | `CONFLICT` | 409 | 状态冲突：知识库重名、邮箱已注册、引擎正忙删除未完成 | `知识库名称「X」已存在` / `该邮箱已被注册` | 换名称/邮箱；引擎忙时按提示稍后重试 |
-| `RATE_LIMITED` | 429 | ①分钟窗口限流（query/upload）；②日配额用尽（usage_counter）；③邮件验证码频控（IP/60s 重发/每日上限） | `请求过于频繁，每分钟最多 10 次，请稍后再试` / `今日问答次数已达上限（100 次），请明天再试` | 见下方限流头族说明，按 `Retry-After` 退避重试 |
+| `RATE_LIMITED` | 429 | ①分钟窗口限流（query 提交/upload 入库/查询结果轮询 poll）；②日配额用尽（usage_counter）；③邮件验证码频控（IP/60s 重发/每日上限） | `请求过于频繁，每分钟最多 10 次，请稍后再试` / `今日问答次数已达上限（100 次），请明天再试` | 见下方限流头族说明，按 `Retry-After` 退避重试 |
 | `MODEL_CALL_FAILED` | 502 | 统一模型入口调用失败（超时/上游错误，不暴露上游细节） | `模型调用失败` | 幂等前提下可重试；持续失败报障附 requestId |
 | `INTERNAL_ERROR` | 500 | 未处理异常兜底；邮件发送失败等未细分的内部错误 | `服务器内部错误，请稍后重试或联系管理员并附上 requestId` | 不宜立即重试；报障附 requestId |
 | `VALIDATION_ERROR` | 422 | 请求体/查询参数未通过边界校验（Pydantic），`details` 数组给出逐字段 `field`/`msg` | `请求参数校验失败：query String should have at least 1 character` | 修正字段后重发；不可自动重试 |

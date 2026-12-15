@@ -269,6 +269,74 @@ async def test_job_quota_429_headers(client, app_runtime, owner, tweak_settings)
         await pool.execute("DELETE FROM usage_counter WHERE tenant_id=$1", owner["tenant_id"])
 
 
+# ---------- 测试 1 续：轮询端点限流（Stage 7 用户决策：poll 30/min） ----------
+
+
+async def test_poll_rate_limit_429_headers(client, app_runtime, owner, monkeypatch, tweak_settings):
+    """poll 窗口压到 1：归属校验（404）不烧窗口 → 首次轮询 200 计数 → 第二次
+    429 带完整头族 + RATE_LIMITED（kind=poll 独立窗口，与提交限流同账本不同类）。
+
+    任务完成等待走 DB 直查（不经过 HTTP 轮询，不烧 poll 窗口）；monkeypatch
+    还原前 job 已到终态，后台任务不会漏进真实管线烧 LLM。
+    """
+    _app, pool = app_runtime
+    H = owner["headers"]
+    kb_id = await _new_kb(client, H, "轮询限流库")
+    _mock_registry_get(_app, monkeypatch)
+    _mock_pipeline(monkeypatch, tokens=["答"])
+    tweak_settings("rate_limit_poll_per_minute", 1)
+
+    async def _poll_count() -> int | None:
+        return await pool.fetchval(
+            "SELECT count FROM rate_limit_window WHERE tenant_id=$1 AND kind='poll'",
+            owner["tenant_id"],
+        )
+
+    try:
+        r = await _submit_job(client, H, kb_id)
+        assert r.status_code == 202, r.text
+        job_id = r.json()["job_id"]
+
+        # 先归属校验：幽灵 job_id 404 不创建 poll 窗口（参数级 404 不烧窗口）
+        r404 = await client.get(f"/queries/{uuid.uuid4()}", headers=H)
+        assert r404.status_code == 404
+        assert await _poll_count() is None, "404 不应计 poll 窗口"
+
+        # 等后台任务到终态（DB 直查），首次轮询即幂等返回 completed
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 15
+        while True:
+            status = await pool.fetchval(
+                "SELECT status FROM query_job WHERE id=$1::uuid", uuid.UUID(job_id),
+            )
+            if status == "completed":
+                break
+            assert loop.time() < deadline, f"job 未按时完成：{status}"
+            await asyncio.sleep(0.05)
+
+        # 首次轮询 200：poll 窗口计数 +1（enforce 独立事务先提交）
+        r200 = await client.get(f"/queries/{job_id}", headers=H)
+        assert r200.status_code == 200, r200.text
+        assert r200.json()["answer"] == "答"
+        assert await _poll_count() == 1
+
+        # 第二次：同窗口第 2 次 → 429 + 完整头族（Stage 2 契约）+ RATE_LIMITED
+        r = await client.get(f"/queries/{job_id}", headers=H)
+        assert r.status_code == 429, r.text
+        assert 1 <= int(r.headers["retry-after"]) <= 60
+        assert r.headers["ratelimit-limit"] == "1"
+        assert r.headers["ratelimit-remaining"] == "0"
+        assert int(r.headers["ratelimit-reset"]) == int(r.headers["retry-after"])
+        body = r.json()
+        assert set(body) == {"code", "message", "requestId"}
+        assert body["code"] == "RATE_LIMITED"
+
+        # 被拒请求不消耗窗口计数（回滚语义与提交限流一致）
+        assert await _poll_count() == 1
+    finally:
+        await pool.execute("DELETE FROM rate_limit_window WHERE tenant_id=$1", owner["tenant_id"])
+
+
 # ---------- 测试 1 续：kb 越权 403、session 404 ----------
 
 
