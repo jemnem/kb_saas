@@ -1,18 +1,23 @@
-"""查询业务规则：会话历史注入 + 引擎流式检索 + 回复落库。
+"""查询业务规则：会话历史注入 + 引擎流式检索 + 回复落库 + 异步 job 管线。
 
 职责边界：
 - 会话历史是"业务层"能力：引擎的 conversation_history 参数吃
   [{"role","content"}] 列表，谁存、取多少、什么顺序——都是业务决策。
 - 事实源分工：消息历史在业务表（conversation_message），检索事实在引擎。
-  用户消息在开流前先落库（即使流挂了，"用户问过什么"是既成事实）；
-  assistant 回复在流结束后落库（客户端断开时存已产出部分，保证多轮连贯）。
+  用户消息在提交 job 前先落库（即使生成挂了，"用户问过什么"是既成事实）；
+  assistant 回复在生成完成后落库（MVP6 Stage 6 起与 mark_completed 同事务）。
 - 引擎调用包在 registry.busy 里：流式检索是长操作（检索+LLM 生成，
   可达分钟级），不标 busy 会被空闲淘汰中途回收实例。
+- 异步 job（MVP6 Stage 6，生成与推送解耦）：LLM 消费移入独立后台任务攒全量
+  落库；SSE 仅作"订阅转发"层——客户端断开只断转发、不断生成。断开语义
+  反转：CancelledError/GeneratorExit 只属于转发层，本文件的 run_job 异常
+  边界独立于转发层（两套 try/except 结构上分开，绝不混写）。
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
@@ -22,7 +27,8 @@ from lightrag.base import QueryParam
 from app.errors import NotFoundError
 from app.logging import get_logger
 from app.rag_registry import RagRegistry
-from app.repos import conversation_repo
+from app.repos import conversation_repo, query_job_repo
+from app.services import quota_service
 
 logger = get_logger(__name__)
 
@@ -287,12 +293,166 @@ async def save_message(
     role: str,
     content: str,
     citations: dict | None = None,
-) -> None:
-    """单条消息落库。用户消息在开流前调（问过什么即成事实）；
-    assistant 回复在流结束时调（断开时由路由存已产出部分），citations
-    与正文同一次保存。服务层仅透传——签名与 conversation_repo.save_message
-    同步改（踩坑位）。"""
-    await conversation_repo.save_message(
+) -> str | None:
+    """单条消息落库（透传 conversation_repo.save_message，签名同步改——踩坑位）。
+    用户消息在提交 job 时调（问过什么即成事实）；assistant 回复由 run_job
+    在事务内调（与 mark_completed 同批）。citations 与正文同一次保存。
+    """
+    return await conversation_repo.save_message(
         pool, conversation_id=conversation_id, role=role, content=content,
         citations=citations,
     )
+
+
+# ---------- 查询异步 job（MVP6 Stage 6：生成与推送解耦，待解决问题 §2.1） ----------
+
+# 进程内订阅表（D7 单节点）：job_id → 事件队列。创建于提交时，SSE 转发层与
+# 后台任务共享同一对象；job 终态后由 done callback 移除（防长驻内存泄漏）。
+# 重启丢队列只影响"正在转发的 SSE 连接"（客户端可重试），job 终态以 PG 为准。
+_job_queues: dict[str, asyncio.Queue] = {}
+
+# 后台任务引用必须持有：裸 asyncio.create_task 的返回值若无人引用，任务可能
+# 被 GC 中途取消且无任何日志（asyncio 最经典静默坑）。done callback 移除引用。
+_job_tasks: set[asyncio.Task] = set()
+
+
+@dataclass(frozen=True)
+class JobSubmission:
+    """job 提交产物：202 出口与 SSE 订阅转发共用。
+
+    queue 由路由层直接持有引用消费——即使后台任务极快完成、进程表条目已被
+    done callback 移除，转发循环也不受影响（表只服务 job_id 维度的查找）。
+    事件为 {"event": "citations"|"token"|"done"|"error", "data": {...}}，
+    None 是任务收尾哨兵（done callback 兜底，防转发循环永久悬挂）。
+    """
+
+    job_id: str
+    conversation_id: str
+    queue: asyncio.Queue
+
+
+def _queue_put(queue: asyncio.Queue, event: str, data: dict) -> None:
+    """无界队列 + put_nowait：客户端断开后无人消费也绝不反压生成层（踩坑预留）。"""
+    queue.put_nowait({"event": event, "data": data})
+
+
+def _finish_job_task(task: asyncio.Task, *, job_id: str, queue: asyncio.Queue) -> None:
+    """job 后台任务收尾（done callback）：移除持有引用 + 进程表清理 + 兜异常日志。
+
+    run_job 自身吞业务异常（mark_failed + error 事件），这里捕到异常说明任务
+    在 run_job 的 except 之外挂了（停机取消/except 路径自身失败）——必须有日志。
+    最后的 None 哨兵保证转发循环在任何收尾形态下都能退出。
+    """
+    _job_tasks.discard(task)
+    _job_queues.pop(job_id, None)
+    if not task.cancelled() and task.exception() is not None:
+        exc = task.exception()
+        logger.error(
+            "查询 job 后台任务异常退出",
+            extra={"job_id": job_id, "exc": repr(exc)},
+            exc_info=(type(exc), exc, exc.__traceback__),
+        )
+    queue.put_nowait(None)
+
+
+async def submit_query_job(
+    pool,
+    *,
+    tenant_id: str,
+    user_id: str,
+    kb_id: str,
+    registry: RagRegistry,
+    workspace: str,
+    query: str,
+    session_id: str | None,
+    opts: QueryOptions | None = None,
+    history_turns: int = DEFAULT_HISTORY_TURNS,
+) -> JobSubmission:
+    """job 提交共用段（异步 202 出口与 SSE 订阅转发同一入口）。
+
+    顺序（提交即计语义）：ensure_session（参数级 404 在此挡住，不烧配额，
+    与限流先行的 SSE 历史行为一致）→ check_and_consume（提交即计，失败不退）
+    → user 消息落库 → job 行（pending）→ create_task 后台生成。分钟限流由
+    路由层先于本函数执行（429 不留会话、不建 job）。
+    """
+    ctx = await build_context(
+        pool, tenant_id=tenant_id, user_id=user_id, kb_id=kb_id,
+        session_id=session_id, history_turns=history_turns,
+    )
+    await quota_service.check_and_consume(
+        pool, tenant_id=tenant_id, user_id=user_id, kind="query"
+    )
+    await save_message(pool, conversation_id=ctx.session_id, role="user", content=query)
+    job_id = await query_job_repo.create(
+        pool, tenant_id=tenant_id, user_id=user_id, kb_id=kb_id,
+        conversation_id=ctx.session_id,
+    )
+    queue: asyncio.Queue = asyncio.Queue()  # 无界（maxsize=0）
+    _job_queues[job_id] = queue
+    task = asyncio.create_task(
+        run_job(
+            pool, job_id=job_id, registry=registry, workspace=workspace,
+            query=query, ctx=ctx, opts=opts, queue=queue,
+        )
+    )
+    _job_tasks.add(task)  # 强引用防 GC——没有这一步长生成会中途静默消失
+    task.add_done_callback(functools.partial(_finish_job_task, job_id=job_id, queue=queue))
+    return JobSubmission(job_id=job_id, conversation_id=ctx.session_id, queue=queue)
+
+
+async def run_job(
+    pool,
+    *,
+    job_id: str,
+    registry: RagRegistry,
+    workspace: str,
+    query: str,
+    ctx: QueryContext,
+    opts: QueryOptions | None,
+    queue: asyncio.Queue,
+) -> None:
+    """后台生成任务：两段式管线全量聚合 → 落库 → 终态推进 → 队列喂事件。
+
+    - 本协程的 try/except 与 SSE 转发层完全独立（断开语义反转的结构保证）：
+      客户端断开只会取消转发循环，永远够不到这里；CancelledError 是
+      BaseException，except Exception 天然不接——停机取消时 job 停在
+      running，由重启 fail_stale 统一收尾，不写半截数据。
+    - assistant 落库与 mark_completed 同一事务：杜绝"completed 但消息
+      不可见"的中间态（轮询读取路径依赖此原子性）。
+    - 失败路径 mark_failed：user 消息已落（孤儿 user 消息属预期），
+      assistant 不落（failed 语义 = 本轮未产出，重试即可）。
+    """
+    try:
+        await query_job_repo.mark_running(pool, job_id=job_id)
+        rag = await registry.get(workspace)
+        citations, param = await retrieve_citations(
+            registry, rag, workspace, query, ctx.history, opts
+        )
+        if citations:
+            _queue_put(queue, "citations", citations)
+        parts: list[str] = []
+        async for token in stream_answer(registry, rag, workspace, query, param):
+            parts.append(token)
+            _queue_put(queue, "token", {"content": token})
+        answer = "".join(parts)
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                msg_id = await save_message(
+                    conn, conversation_id=ctx.session_id, role="assistant",
+                    content=answer, citations=citations,
+                )
+                await query_job_repo.mark_completed(
+                    conn, job_id=job_id, assistant_message_id=msg_id,
+                )
+        _queue_put(queue, "done", {"session_id": ctx.session_id})
+        logger.info(
+            "查询 job 完成",
+            extra={"job_id": job_id, "session_id": ctx.session_id, "chars": len(answer)},
+        )
+    except Exception:
+        logger.exception("查询 job 失败", extra={"job_id": job_id, "session_id": ctx.session_id})
+        try:
+            await query_job_repo.mark_failed(pool, job_id=job_id, error="查询处理失败，请稍后重试")
+        except Exception:
+            logger.exception("查询 job 失败状态写入失败", extra={"job_id": job_id})
+        _queue_put(queue, "error", {"message": "查询处理失败，请稍后重试"})

@@ -74,26 +74,30 @@ async def ensure_session(
 
 
 async def save_message(
-    pool: asyncpg.Pool,
+    db: asyncpg.Pool | asyncpg.Connection,
     *,
     conversation_id: str,
     role: str,
     content: str,
     citations: dict | None = None,
-) -> None:
+) -> str | None:
     """单条消息落库 + 会话活跃时间更新 + 自动标题。
 
     citations：AI 回复的溯源材料快照（MVP3 功能三），与正文同一次落库；
     user 消息/直答无材料 → None。
     自动标题只对用户消息生效：title_custom=false 且仍是「新会话」时，
     取提问前 30 字。单条 SQL 完成"插消息 + 更新会话"，无竞态窗口。
+
+    首参 pool 或 Connection 均可（MVP6 Stage 6）：query job 的完成路径
+    传入事务内连接，使 assistant 落库与 mark_completed 原子同批。
+    返回新消息 id（会话行缺失时 UPDATE 零行 → None，消息行仍已插入）。
     """
-    await pool.execute(
+    message_id = await db.fetchval(
         """
         WITH ins AS (
             INSERT INTO conversation_message (conversation_id, role, content, citations)
             VALUES ($1, $2, $3, $4::jsonb)
-            RETURNING conversation_id
+            RETURNING id
         )
         UPDATE conversation_session s
         SET updated_at = now(),
@@ -103,7 +107,8 @@ async def save_message(
                 ELSE s.title
             END
         FROM ins
-        WHERE s.id = ins.conversation_id
+        WHERE s.id = $1::uuid
+        RETURNING ins.id AS message_id
         """,
         conversation_id,
         role,
@@ -111,6 +116,7 @@ async def save_message(
         json.dumps(citations, ensure_ascii=False) if citations is not None else None,
         _AUTO_TITLE_LEN,
     )
+    return str(message_id) if message_id is not None else None
 
 
 async def list_recent(

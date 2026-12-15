@@ -128,4 +128,31 @@ CREATE INDEX idx_query_job_status ON query_job(status) WHERE status IN ('pending
 
 ## 实现记录
 
-（空——执行本 stage 后回填：job 管线最终结构、SSE 订阅实现形态、断连实测记录、pytest 数量、待解决问题.md 关闭记录）
+（2026-12-15 执行完毕，以下为回填）
+
+### 最终结构
+
+**job 管线**（`services/query_service.py`，未单独建 job_service——管线与生成代码同文件内聚）：
+
+- 提交共用段 `submit_query_job()`：`build_context`（ensure_session，参数级 404 挡在配额前，与 SSE 路径历史行为一致）→ `check_and_consume`（**提交即计**）→ user 消息落库 → `query_job_repo.create`（pending）→ `create_task` 后台生成。分钟限流（`enforce_rate_limit`）留在路由层，两条出口共用 `_gate_and_submit()`；
+- 后台任务 `run_job()`：mark_running → 两段式管线（`retrieve_citations` + `stream_answer` 复用）→ 逐 token/citations 喂队列 → **assistant 落库与 mark_completed 同一事务**（`pool.acquire + conn.transaction`，`conversation_repo.save_message` 改为可传 Connection 且返回消息 id——MCP/REST 现有调用点签名兼容）→ done 事件。异常分支独立于转发层：`except Exception` → mark_failed（assistant 不落，孤儿 user 消息属预期）+ error 事件；`CancelledError` 是 BaseException 天然不被接——停机取消时 job 停 running，交给重启扫尾；
+- **task 引用持有**：模块级 `_job_tasks: set` + `_job_queues: dict[job_id, Queue]`（进程订阅表）；done callback（`functools.partial`）做三件事：移除任务引用、清进程表、兜异常日志 + None 哨兵入队（防转发循环悬挂）。队列无界 + `put_nowait`——断开不反压生成层；
+- 状态机与单表：migration 013 建 `query_job`（DDL 照契约，**故意不加外键**——会话中途删除时 job 仍能走到 failed 终态）；轮询结果 `GET /queries/{job_id}` 经 `LEFT JOIN conversation_message` 读正文（单一事实来源），归属 tenant+user 过滤，非本人/非法 UUID → 404。轮询端点在顶层命名空间（不入 /kb 前缀，Agent 凭 job_id 取结果），只读 PAT 可用。
+
+### SSE 订阅转发形态
+
+`routers/query.py` 的 `query_kb` 重构后仅剩：共用提交段 + 一个转发生成器（`yield meta` → 循环 `await queue.get()` 逐事件 `_sse()` 转发，done/error 终止）。**刻意零 try/except**——取消发生在 `queue.get()`，原样上抛即"仅退出转发"；旧的"断开保存截断回复"分支（CancelledError/GeneratorExit 落库）整体删除。事件契约一字不改：`meta → citations → token* → done`（蓝本所写 "end" 实际契约是 `done`，前端 chat.ts 锁定，未改）。
+
+### 测试与实测记录
+
+- `tests/integration/test_query_job.py` 新增 10 用例覆盖测试计划 9 条（生成段全 mock 不烧 LLM；pending/running 用双闸门确定性观察；断连测试用**真实 uvicorn**（lifespan="off" 复用 app_runtime 资源）——httpx ASGITransport 会缓冲完整响应体无法模拟中途断开，真端口真 TCP FIN 才能锁住"转发取消、后台存活"）；`test_query_contract.py` 增补 SSE 事件序列契约锁（meta→citations→token×N→done + 字段名 + 落库断言）；
+- **全量 pytest：121 passed**（基线 110 + 新增 11，零回归；含 MCP kb_query 路径——`collect_answer` 复用 `retrieve_citations/stream_answer` 未改签名，工具契约不变）；
+- **curl 实用验收**（8000 被占用，起于 8001；真实 JWT，`RATE_LIMIT_QUERY_PER_MINUTE=1` 压低配置）：真实引擎上传文档 processed → `POST /kb/{kb_id}/query/job` 得 **202** `{job_id, status:"pending", conversation_id}` → 同窗口第二次提交 **429** 带 `Retry-After: 48 / RateLimit-Reset: 48 / RateLimit-Limit: 1 / RateLimit-Remaining: 0` + `RATE_LIMITED` body → 每 3s 轮询 `GET /queries/{job_id}` 约 12s 后 **completed**，answer 事实正确（87 摄氏度/青鸾实验室/2049）+ citations（1 chunk + 6 entities + 5 relationships），全链路零 SSE 客户端；会话历史接口回放 user+assistant（citations 有）——§2.1 期望行为在真实服务端达成。测后进程已 kill；
+- 断连实测（pytest 内，真实 uvicorn + 真断连）：SSE 读 3/30 个 token 后断开 → job 继续 → completed，历史回答完整 30 片全文；
+- **《docs/待解决问题.md》关闭记录**：§2.1 标记 ✅（方案 = 查询异步 job + SSE 订阅转发，2026-12-15）；§3.4 总表"SSE 生成与推送解耦"行同步标记，"多模型分阶段路由"行前置依赖注记解除。
+
+### 偏差点（与蓝本文字的差异，均为有意决策）
+
+1. **提交顺序**：蓝本任务清单写 "enforce_rate_limit → check_and_consume → ensure_session"；实现保持限流 → ensure_session → 配额（沿用 Stage 5 代码注释的既定原则"参数级 404/422 不烧配额"，`test_rate_limit_headers` 的 404-耗窗口 trick 也依赖限流先行的顺序）；
+2. **失败路径 assistant 不落**：现有 SSE 异常分支会存已产出部分，job 化后按蓝本"mark_failed（assistant 不落）"执行——failed 语义 = 本轮未产出，重试即可；
+3. **SSE 终止事件名**：蓝本写作 "end"，实际契约（前端/路由既有）为 `done`，一字不改原则优先。

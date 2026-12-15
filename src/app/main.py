@@ -25,7 +25,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 
 from app.config import BASE_DIR, settings
-from app.database import close_pool, init_pool
+from app.database import close_pool, get_pool, init_pool
 from app.errors import register_exception_handlers
 from app.llm_client import unified_embedding, unified_llm
 from app.logging import configure_logging, get_logger
@@ -40,6 +40,8 @@ from app.routers.graph import router as graph_router
 from app.routers.health import router as health_router
 from app.routers.kb import router as kb_router
 from app.routers.query import router as query_router
+from app.routers.query import job_router as query_job_router
+from app.repos import query_job_repo
 
 logger = get_logger(__name__)
 
@@ -73,6 +75,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     )
 
     await init_pool()
+    # 重启扫尾（MVP6 Stage 6）：上进程遗留的 pending/running 查询 job 统一置
+    # failed——后台任务随进程消失，重启后永远不会推进，不留 running 僵尸
+    stale = await query_job_repo.fail_stale(get_pool())
+    if stale:
+        logger.warning("重启扫尾：中断的查询 job 已置 failed", extra={"count": stale})
     registry = RagRegistry(
         unified_llm,
         unified_embedding,
@@ -179,6 +186,7 @@ def create_app() -> FastAPI:
     application.include_router(excerpts_router)
     application.include_router(graph_router)
     application.include_router(query_router)
+    application.include_router(query_job_router)
     # MCP 同进程挂载（Stage 4，D7）：必须先于 prod catch-all——先 mount 后注册的
     # catch-all 才不会把 /mcp 吞成 SPA 假 200；mount 不跑子 app lifespan，
     # session manager 由 lifespan 显式拉起/关闭

@@ -1,6 +1,6 @@
-"""查询路由：SSE 流式问答 + 会话管理（MVP3 功能一）。
+"""查询路由：SSE 订阅转发 + 查询异步 job（202 + 轮询）+ 会话管理（MVP3 功能一）。
 
-SSE 事件约定（data 均为单行 JSON）：
+SSE 事件约定（data 均为单行 JSON，契约与重构前一字不改，前端零改动）：
   meta      → {"session_id": "..."}          流的第一条事件，客户端凭它续会话
   citations → {chunks/entities/relationships} 检索到的溯源材料（MVP3 功能三；
                meta 之后、首个 token 之前；bypass/无材料时不发）
@@ -8,10 +8,17 @@ SSE 事件约定（data 均为单行 JSON）：
   done      → {"session_id": "..."}          正常结束
   error     → {"message": "..."}             流中失败（HTTP 头已发出，只能用事件告知）
 
-时序与落库：开流先发 meta，然后存用户消息 → 两段式（第一段 aquery_data 取
-材料并发 citations，第二段带预置关键词生成）→ 逐段转发 token → finally 存
-assistant + citations 快照（客户端断开也存已产出部分，正文与材料同批落库）。
-错误路径发 error 事件。
+生成与推送解耦（MVP6 Stage 6，待解决问题 §2.1）：SSE handler 只做"订阅转发"
+——提交逻辑与异步 job 出口共用（query_service.submit_query_job），事件经进程内
+asyncio.Queue 从后台生成任务转发给客户端。断开语义反转：客户端断开只取消转发
+循环（CancelledError/GeneratorExit 只属于转发层），后台任务继续生成并完整落库
+——下次访问该会话自动带上完整历史；绝不再有"断开保存截断回复"分支。
+
+异步 job 出口（Agent 友好，无需消费 SSE）：
+  POST /kb/{kb_id}/query/job → 202 {job_id, status:"pending", conversation_id}
+  （限流/配额"提交即计"，429 带头族；kb 越权 403；session 404）
+  GET  /queries/{job_id}     → 200 {job_id, status, conversation_id} + completed:
+  answer/citations；failed: error。非本人/不存在 → 404。
 
 会话（MVP3）：session_id 即 conversation_session.id，归属创建它的用户；
 提问带不存在/非本人的 session_id → 404；改名/删除接口按用户隔离。
@@ -19,21 +26,22 @@ assistant + citations 快照（客户端断开也存已产出部分，正文与�
 PAT scope 贯通（MVP6 Stage 3）：写端点统一挂 require_scope_write，只读 PAT
 403 INSUFFICIENT_SCOPE。本模块写端点清单（Stage 4 MCP 层复用同一判断）：
 PATCH /kb/{kb_id}/sessions/{session_id}（改名）、DELETE /kb/{kb_id}/sessions/{session_id}
-（删会话）。POST /kb/{kb_id}/query 属查询类（问答）不挂——只读 PAT 可提问。
+（删会话）。POST /kb/{kb_id}/query 与 /query/job 属查询类（问答）不挂——只读
+PAT 可提问；GET /queries/{job_id} 同为只读。
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
+import uuid
 from collections.abc import AsyncIterator
 from typing import Literal
 
 from fastapi import APIRouter, Depends
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.auth.deps import CurrentUser, TenantScope, require_scope_write, tenant_workspace
+from app.auth.deps import CurrentUser, TenantScope, current_user, require_scope_write, tenant_workspace
 from app.database import get_pool
 from app.deps import get_registry
 from app.config import settings
@@ -41,12 +49,15 @@ from app.errors import BadRequestError, NotFoundError, err_responses
 from app.logging import get_logger
 from app.rag_registry import RagRegistry
 from app.ratelimit import enforce_rate_limit
-from app.repos import conversation_repo
-from app.services import query_service, quota_service
+from app.repos import conversation_repo, query_job_repo
+from app.services import query_service
 
 logger = get_logger(__name__)
 
 router = APIRouter(prefix="/kb", tags=["query"])
+# job 轮询端点在顶层命名空间（/queries/{job_id}），不入 /kb 前缀：
+# Agent 凭 job_id 取结果，无需先知道 kb_id
+job_router = APIRouter(tags=["query"])
 
 _MAX_QUERY_LEN = 2000
 
@@ -138,42 +149,9 @@ class SessionRenameIn(BaseModel):
     title: str = Field(min_length=1, max_length=50)
 
 
-@router.post("/{kb_id}/query", responses=err_responses(400, 401, 403, 404, 422, 429))
-async def query_kb(
-    body: QueryIn,
-    scope: TenantScope = Depends(tenant_workspace),
-    registry: RagRegistry = Depends(get_registry),
-) -> StreamingResponse:
-    """问答（SSE 流）。带该会话最近 5 轮历史注入引擎。"""
-    if not body.query.strip():
-        raise BadRequestError("查询内容不能为空")
-
-    # 网关侧防线：先限突发（429）——挡在一切花费之前
-    await enforce_rate_limit(
-        get_pool(),
-        scope.user.tenant_id,
-        "query",
-        per_minute=settings.rate_limit_query_per_minute,
-    )
-
-    # 会话实体化（MVP3）：缺省登记新会话行；给的 id 非本人/不存在 → 404。
-    # 刻意放在配额扣减之前：参数级错误（404/422）不应烧掉一次配额
-    ctx = await query_service.build_context(
-        get_pool(),
-        tenant_id=scope.user.tenant_id,
-        user_id=scope.user.id,
-        kb_id=scope.kb_id,
-        session_id=body.session_id,
-        history_turns=body.history_turns
-        if body.history_turns is not None
-        else query_service.DEFAULT_HISTORY_TURNS,
-    )
-
-    # 日配额（429）——挡在 LLM 花费之前
-    await quota_service.check_and_consume(
-        get_pool(), tenant_id=scope.user.tenant_id, user_id=scope.user.id, kind="query"
-    )
-    opts = query_service.QueryOptions(
+def _build_opts(body: QueryIn) -> query_service.QueryOptions:
+    """请求体 → 单次问答配置（SSE 与 job 两条出口共用）。"""
+    return query_service.QueryOptions(
         mode=body.mode,
         response_type=body.response_type,
         user_prompt=body.user_prompt,
@@ -182,65 +160,89 @@ async def query_kb(
         max_total_tokens=body.max_total_tokens,
     )
 
+
+def _history_turns(body: QueryIn) -> int:
+    return body.history_turns if body.history_turns is not None else query_service.DEFAULT_HISTORY_TURNS
+
+
+async def _gate_and_submit(
+    body: QueryIn, scope: TenantScope, registry: RagRegistry
+) -> query_service.JobSubmission:
+    """两条查询出口共用的提交段：空查询校验 → 分钟限流（429 挡在一切花费
+    之前）→ query_service.submit_query_job（会话实体化 → 配额提交即计 →
+    user 消息落库 → job 行 → 后台生成任务）。"""
+    if not body.query.strip():
+        raise BadRequestError("查询内容不能为空")
+    await enforce_rate_limit(
+        get_pool(),
+        scope.user.tenant_id,
+        "query",
+        per_minute=settings.rate_limit_query_per_minute,
+    )
+    return await query_service.submit_query_job(
+        get_pool(),
+        tenant_id=scope.user.tenant_id,
+        user_id=scope.user.id,
+        kb_id=scope.kb_id,
+        registry=registry,
+        workspace=scope.workspace,
+        query=body.query,
+        session_id=body.session_id,
+        opts=_build_opts(body),
+        history_turns=_history_turns(body),
+    )
+
+
+@router.post("/{kb_id}/query/job", status_code=202,
+             responses=err_responses(400, 401, 403, 404, 422, 429))
+async def create_query_job(
+    body: QueryIn,
+    scope: TenantScope = Depends(tenant_workspace),
+    registry: RagRegistry = Depends(get_registry),
+) -> JSONResponse:
+    """提交查询异步 job：202 + job_id，后台生成完整回复落库，GET /queries/{job_id} 轮询。
+
+    配额"提交即计"：限流与配额在响应前完成（失败不退，LLM 花费已发生的
+    语义一致）；429 带 Retry-After/RateLimit 头族。
+    """
+    sub = await _gate_and_submit(body, scope, registry)
+    return JSONResponse(
+        status_code=202,
+        content={
+            "job_id": sub.job_id,
+            "status": "pending",
+            "conversation_id": sub.conversation_id,
+        },
+    )
+
+
+@router.post("/{kb_id}/query", responses=err_responses(400, 401, 403, 404, 422, 429))
+async def query_kb(
+    body: QueryIn,
+    scope: TenantScope = Depends(tenant_workspace),
+    registry: RagRegistry = Depends(get_registry),
+) -> StreamingResponse:
+    """问答（SSE 订阅转发）。事件契约与重构前一字不改，Web 前端零改动。
+
+    提交逻辑与异步 job 出口共用（建 job + 后台生成任务）；本 handler 只从
+    进程内队列逐条转发事件。断开只断转发：取消发生在 await queue.get()，
+    except 分支零落库——后台任务继续生成并完整落库（待解决问题 §2.1 期望）。
+
+    这里刻意没有任何 try/except：转发层的取消（CancelledError/GeneratorExit）
+    原样上抛即"仅退出转发循环"；生成层的异常边界在 query_service.run_job
+    内部独立处理（两套 try/except 结构上分开，混写必然写错——踩坑预留）。
+    """
+    sub = await _gate_and_submit(body, scope, registry)
+
     async def event_stream() -> AsyncIterator[str]:
-        yield _sse("meta", {"session_id": ctx.session_id})
-        await query_service.save_message(
-            get_pool(), conversation_id=ctx.session_id, role="user", content=body.query,
-        )
-        answer_parts: list[str] = []
-        citations: dict | None = None  # 预初始化：registry.get 先抛时 except 分支可用
-        try:
-            rag = await registry.get(scope.workspace)
-            # 两段式第一段：只检索不生成 → citations 事件 + 预置关键词的 param
-            citations, param = await query_service.retrieve_citations(
-                registry, rag, scope.workspace, body.query, ctx.history, opts
-            )
-            if citations:
-                yield _sse("citations", citations)
-            async for token in query_service.stream_answer(
-                registry, rag, scope.workspace, body.query, param
-            ):
-                answer_parts.append(token)
-                yield _sse("token", {"content": token})
-            # chunks 数是普通路径是否真流式的直接证据：=1 即整块到达
-            logger.info(
-                "查询流完成",
-                extra={
-                    "session_id": ctx.session_id,
-                    "chunks": len(answer_parts),
-                    "chars": len("".join(answer_parts)),
-                },
-            )
-            await query_service.save_message(
-                get_pool(), conversation_id=ctx.session_id, role="assistant",
-                content="".join(answer_parts), citations=citations,
-            )
-            yield _sse("done", {"session_id": ctx.session_id})
-        except (asyncio.CancelledError, GeneratorExit):
-            # 客户端断开（页面关闭/取消请求）：这两类是 BaseException，
-            # except Exception 接不住。落库已产出部分保证下一轮历史连贯；
-            # GeneratorExit 后禁止再 yield，保存完必须原样上抛。
-            if answer_parts:
-                await query_service.save_message(
-                    get_pool(), conversation_id=ctx.session_id, role="assistant",
-                    content="".join(answer_parts),
-                    citations=citations,
-                )
-                logger.info(
-                    "客户端断开，已保存部分回复",
-                    extra={"session_id": ctx.session_id, "chars": len("".join(answer_parts))},
-                )
-            raise
-        except Exception:
-            logger.exception("查询流式处理异常", extra={"workspace": scope.workspace})
-            if answer_parts:
-                # 已产出部分也算回复历史，多轮连贯性优先
-                await query_service.save_message(
-                    get_pool(), conversation_id=ctx.session_id, role="assistant",
-                    content="".join(answer_parts),
-                    citations=citations,
-                )
-            yield _sse("error", {"message": "查询处理失败，请稍后重试"})
+        yield _sse("meta", {"session_id": sub.conversation_id})
+        while True:
+            item = await sub.queue.get()  # 断开时在此被取消：只断转发
+            if item is None:  # 任务收尾哨兵（done callback 兜底）
+                return
+            yield _sse(item["event"], item["data"])
+            if item["event"] in ("done", "error"):
+                return
 
     return StreamingResponse(
         event_stream(),
@@ -250,6 +252,45 @@ async def query_kb(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@job_router.get("/queries/{job_id}", responses=err_responses(401, 404))
+async def get_query_job(
+    job_id: str,
+    user: CurrentUser = Depends(current_user),
+) -> dict:
+    """轮询查询 job：completed 才带 answer/citations；failed 带 error。
+
+    结果正文从 conversation_message 读（单一事实来源，assistant 落库与
+    mark_completed 同事务保证原子可见）；轮询已完成的 job 幂等返回。
+    非本人/不存在/非法 UUID 一律 404（不暴露存在性）。只读端点，不限流。
+    """
+    try:
+        uuid.UUID(job_id)  # 非法 UUID 按不存在处理，不让 asyncpg 报 500
+    except ValueError as exc:
+        raise NotFoundError("任务不存在") from exc
+    row = await query_job_repo.get(
+        get_pool(), tenant_id=user.tenant_id, user_id=user.id, job_id=job_id,
+    )
+    if row is None:
+        raise NotFoundError("任务不存在")
+    out: dict = {
+        "job_id": str(row["id"]),
+        "status": row["status"],
+        "conversation_id": str(row["conversation_id"]),
+    }
+    if row["status"] == "completed":
+        cits = row["citations"]
+        if isinstance(cits, str):  # asyncpg 读 JSONB 得到 str（踩坑位）
+            try:
+                cits = json.loads(cits)
+            except (ValueError, TypeError):
+                cits = None
+        out["answer"] = row["answer"]
+        out["citations"] = cits
+    elif row["status"] == "failed":
+        out["error"] = row["error"]
+    return out
 
 
 @router.get("/{kb_id}/sessions", responses=err_responses(401, 403))
