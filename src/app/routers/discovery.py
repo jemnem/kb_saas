@@ -39,7 +39,8 @@ JavaScript 的产品说明，机器可读的接口规范见 /openapi.json。
 - GET  /docs                       Swagger UI（交互式 API 文档）
 - POST /auth/register              邮箱验证码注册
 - POST /auth/login                 登录换取令牌（JWT）
-- POST /kb                         创建知识库
+- POST /kb                         创建知识库（language 必填：zh 或 en，
+                                   建后不可改；决定图谱抽取输出语言）
 - POST /kb/{kb_id}/documents       上传文档入库（消耗入库额度）
 - POST /kb/{kb_id}/query           知识库问答（SSE 流式，回答带逐字引用）
 - POST /kb/{kb_id}/query/job       异步问答：202 返回 job_id，免 SSE 客户端
