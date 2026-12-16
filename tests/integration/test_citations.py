@@ -127,7 +127,7 @@ async def test_citations_persist_and_replay(client, app_runtime, owner):
     """快照落库 → 历史消息接口回放 citations（JSONB str → dict 解析）。"""
     _app, pool = app_runtime
     H = owner["headers"]
-    r = await client.post("/kb", headers=H, json={"name": "溯源回放库"})
+    r = await client.post("/kb", headers=H, json={"name": "溯源回放库", "language": "en"})
     kb_id = r.json()["id"]
     from app.repos import conversation_repo
 

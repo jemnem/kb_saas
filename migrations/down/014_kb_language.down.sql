@@ -1,0 +1,1 @@
+ALTER TABLE kb DROP COLUMN language;

@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, Field
@@ -33,11 +34,14 @@ router = APIRouter(prefix="/kb", tags=["kb"])
 
 class KBCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=100)
+    # MVP7：抽取语言为 KB 级属性，建库时强制显式选择（无默认值），建后不可改
+    language: Literal["zh", "en"]
 
 
 class KBOut(BaseModel):
     id: str
     name: str
+    language: str
     created_at: datetime
 
 
@@ -55,11 +59,13 @@ async def create_kb(
     user: CurrentUser = Depends(require_role("admin")),
     _w: CurrentUser = Depends(require_scope_write),
 ) -> KBOut:
-    """创建知识库。admin/owner 可建，member/viewer 403。"""
+    """创建知识库。admin/owner 可建，member/viewer 403；language 必填（MVP7）。"""
     kb = await kb_service.create_kb(
-        get_pool(), tenant_id=user.tenant_id, name=body.name
+        get_pool(), tenant_id=user.tenant_id, name=body.name, language=body.language
     )
-    return KBOut(id=str(kb["id"]), name=kb["name"], created_at=kb["created_at"])
+    return KBOut(
+        id=str(kb["id"]), name=kb["name"], language=kb["language"], created_at=kb["created_at"]
+    )
 
 
 @router.get("", response_model=list[KBOut], responses=err_responses(401))
@@ -67,7 +73,10 @@ async def list_kbs(user: CurrentUser = Depends(current_user)) -> list[KBOut]:
     """列出当前租户的全部知识库（按创建时间正序）。"""
     rows = await kb_service.list_kbs(get_pool(), tenant_id=user.tenant_id)
     return [
-        KBOut(id=str(row["id"]), name=row["name"], created_at=row["created_at"])
+        KBOut(
+            id=str(row["id"]), name=row["name"], language=row["language"],
+            created_at=row["created_at"],
+        )
         for row in rows
     ]
 

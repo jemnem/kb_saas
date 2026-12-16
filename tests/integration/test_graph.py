@@ -15,7 +15,7 @@ from lightrag.types import KnowledgeGraph, KnowledgeGraphEdge, KnowledgeGraphNod
 
 
 async def _new_kb(client: httpx.AsyncClient, headers: dict, name: str) -> str:
-    r = await client.post("/kb", headers=headers, json={"name": name})
+    r = await client.post("/kb", headers=headers, json={"name": name, "language": "en"})
     assert r.status_code == 201, r.json() if r.status_code != 201 else ""
     return r.json()["id"]
 

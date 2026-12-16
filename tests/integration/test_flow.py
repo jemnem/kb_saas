@@ -39,7 +39,7 @@ async def _register(client: httpx.AsyncClient) -> dict:
 
 
 async def _new_kb(client: httpx.AsyncClient, headers: dict, name: str) -> str:
-    r = await client.post("/kb", headers=headers, json={"name": name})
+    r = await client.post("/kb", headers=headers, json={"name": name, "language": "en"})
     assert r.status_code == 201, r.text
     return r.json()["id"]
 
@@ -139,7 +139,7 @@ async def test_kb_rbac_and_tenant_isolation(client, app_runtime, owner):
 
     # role 实时回库查（current_user 每次读库）→ UPDATE 降级即刻生效
     await pool.execute('UPDATE "user" SET role=$1 WHERE id=$2', "member", owner["user_id"])
-    r = await client.post("/kb", headers=owner["headers"], json={"name": "member 建库"})
+    r = await client.post("/kb", headers=owner["headers"], json={"name": "member 建库", "language": "en"})
     assert r.status_code == 403
     # 列表不受角色影响（读权限 member 有）
     r = await client.get("/kb", headers=owner["headers"])
@@ -253,3 +253,25 @@ async def test_quota_and_rate_limit_429(client, app_runtime, owner):
         assert r.status_code == 200
     finally:
         assert (await client.delete(f"/kb/{kb_id}", headers=H)).status_code == 204
+
+
+# ---------- MVP7：KB 语言契约 ----------
+
+
+async def test_kb_language_contract(client, owner):
+    """language 必填（缺省/非法值 422，落库前拦截）；创建与列表回显 language。
+
+    建库时强制显式选择是产品决策（D1）：无默认值，用户必须意识到自己在选
+    抽取语言；建后不可改（D2）由「编辑接口不存在 language 字段」保证。
+    """
+    H = owner["headers"]
+    r = await client.post("/kb", headers=H, json={"name": "缺语言库"})
+    assert r.status_code == 422
+    r = await client.post("/kb", headers=H, json={"name": "非法语言库", "language": "fr"})
+    assert r.status_code == 422
+    r = await client.post("/kb", headers=H, json={"name": "中文语言库", "language": "zh"})
+    assert r.status_code == 201, r.text
+    assert r.json()["language"] == "zh"
+    items = (await client.get("/kb", headers=H)).json()
+    assert all("language" in kb for kb in items)
+    assert any(kb["language"] == "zh" for kb in items)

@@ -124,7 +124,7 @@ async def main() -> int:
 
         try:
             # 2. 建库
-            r = await client.post(f"{BASE}/kb", headers=H, json={"name": "E2E 闭环库"})
+            r = await client.post(f"{BASE}/kb", headers=H, json={"name": "E2E 闭环库", "language": "en"})
             assert r.status_code == 201, r.text
             kb_id = r.json()["id"]
             ok("创建知识库", kb_id[:8])

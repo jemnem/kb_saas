@@ -32,6 +32,7 @@ from app.logging import configure_logging, get_logger
 from app.mcp_server import McpAuthMiddleware, APP_VERSION, attach_registry, mcp_asgi_app, start_session_manager, stop_session_manager
 from app.middleware import register_middleware
 from app.rag_registry import RagRegistry
+from app.repos import kb_repo
 from app.routers.auth import router as auth_router
 from app.routers.discovery import router as discovery_router
 from app.routers.documents import router as documents_router
@@ -84,6 +85,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         unified_llm,
         unified_embedding,
         working_dir=BASE_DIR / "data" / "rag_storage",
+        # MVP7：建实例时按 workspace 查 kb.language 注入引擎抽取语言
+        # （'zh' → 简体中文 / 'en' → English），仅缓存未命中时查一次库
+        language_lookup=lambda ws: kb_repo.get_language_by_workspace(get_pool(), ws),
     )
     registry.start_reaper()
     app.state.registry = registry  # 依赖层经 deps 取，不设模块级全局

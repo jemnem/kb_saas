@@ -41,6 +41,11 @@ logger = get_logger(__name__)
 DEFAULT_MAX_IDLE_SECONDS = 1800  # 空闲 30 分钟淘汰（实例冷启动 ~400ms，过短会让用户切页回来撞冷启动）
 DEFAULT_REAP_INTERVAL_SECONDS = 30
 
+# MVP7：kb.language → 引擎 addon_params.language 映射（抽取输出语言指令）。
+# 语言是实例级静态配置：仅在实例首次创建时经 language_lookup 注入，
+# 实例缓存后固化——天然满足「KB 内语言全生命周期统一」。
+_ENGINE_LANGUAGE = {"zh": "简体中文", "en": "English"}
+
 
 async def _embed_as_2d_array(
     texts: list[str], *, embedding_func: Callable[[list[str]], Awaitable[list[list[float]]]]
@@ -94,10 +99,13 @@ class RagRegistry:
         working_dir: Path | None = None,
         max_idle_seconds: int = DEFAULT_MAX_IDLE_SECONDS,
         reap_interval_seconds: int = DEFAULT_REAP_INTERVAL_SECONDS,
+        language_lookup: Callable[[str], Awaitable[str | None]] | None = None,
     ) -> None:
         _apply_pg_env()
         self._llm_func = llm_func
         self._embedding_func = embedding_func
+        # MVP7：workspace → kb.language 解析器（仅建实例时调用一次）
+        self._language_lookup = language_lookup
         # working_dir 显式指定：默认 ./rag_storage 随启动目录漂移；
         # PG 模式下它仍承载文件锁，路径不稳定 = 锁失效
         self._working_dir = str(working_dir or BASE_DIR / "data" / "rag_storage")
@@ -123,6 +131,15 @@ class RagRegistry:
                 entry.last_used = time.monotonic()
                 return entry.rag
 
+            # MVP7 语言接线：按 workspace 查 kb.language 映射为引擎 addon_params；
+            # 查不到（行已删/未知代码）则不传，引擎回落默认英文。
+            addon_params: dict[str, str] | None = None
+            if self._language_lookup is not None:
+                language = await self._language_lookup(workspace)
+                engine_language = _ENGINE_LANGUAGE.get(language or "")
+                if engine_language is not None:
+                    addon_params = {"language": engine_language}
+
             rag = LightRAG(
                 workspace=workspace,
                 working_dir=self._working_dir,
@@ -132,6 +149,7 @@ class RagRegistry:
                 doc_status_storage="PGDocStatusStorage",
                 llm_model_func=self._llm_func,
                 llm_model_name=settings.llm_model,
+                addon_params=addon_params,
                 embedding_func=EmbeddingFunc(
                     embedding_dim=settings.embedding_dim,
                     func=partial(_embed_as_2d_array, embedding_func=self._embedding_func),

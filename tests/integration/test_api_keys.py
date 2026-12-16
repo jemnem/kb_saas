@@ -21,7 +21,7 @@ from tests.conftest import TEST_CODE, request_email_code
 
 
 async def _new_kb(client: httpx.AsyncClient, headers: dict, name: str) -> str:
-    r = await client.post("/kb", headers=headers, json={"name": name})
+    r = await client.post("/kb", headers=headers, json={"name": name, "language": "en"})
     assert r.status_code == 201, r.text
     return r.json()["id"]
 
@@ -115,7 +115,7 @@ async def test_read_write_pat_full_chain(client, owner):
     r = await client.get("/kb", headers=P)
     assert r.status_code == 200, r.text
 
-    r = await client.post("/kb", headers=P, json={"name": "PAT 建的库"})
+    r = await client.post("/kb", headers=P, json={"name": "PAT 建的库", "language": "en"})
     assert r.status_code == 201, r.text
     kb_id = r.json()["id"]
 
@@ -176,7 +176,7 @@ async def test_read_only_pat_scope_enforced(client, app_runtime, owner, monkeypa
 
     # 写类全 403 INSUFFICIENT_SCOPE
     write_cases = [
-        ("POST", "/kb", {"json": {"name": "越权建库"}}),
+        ("POST", "/kb", {"json": {"name": "越权建库", "language": "en"}}),
         ("POST", f"/kb/{kb_id}/documents",
          {"files": {"file": ("x.txt", b"x", "text/plain")}}),
         ("DELETE", f"/kb/{kb_id}", {}),

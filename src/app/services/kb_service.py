@@ -25,9 +25,13 @@ logger = get_logger(__name__)
 _NAME_MAX_LEN = 100
 
 
-async def create_kb(pool: asyncpg.Pool, *, tenant_id: str, name: str) -> asyncpg.Record:
+async def create_kb(
+    pool: asyncpg.Pool, *, tenant_id: str, name: str, language: str
+) -> asyncpg.Record:
     """建库：校验名称 → 生成 workspace → 落业务表。
 
+    language（'zh'/'en'）为 KB 级抽取语言（MVP7），路由层 Literal 已校验，
+    这里直传；建后不可改，改语言 = 重建 KB。
     同租户重名撞 (tenant_id, name) 唯一约束，转成 409 业务语义。
     """
     cleaned = name.strip()
@@ -38,7 +42,8 @@ async def create_kb(pool: asyncpg.Pool, *, tenant_id: str, name: str) -> asyncpg
 
     try:
         kb = await kb_repo.create_kb(
-            pool, tenant_id=tenant_id, name=cleaned, workspace=uuid.uuid4().hex
+            pool, tenant_id=tenant_id, name=cleaned, language=language,
+            workspace=uuid.uuid4().hex,
         )
     except asyncpg.UniqueViolationError as exc:
         raise ConflictError(f"知识库名称「{cleaned}」已存在") from exc

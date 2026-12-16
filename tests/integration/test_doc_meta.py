@@ -31,7 +31,7 @@ async def _register(client: httpx.AsyncClient) -> dict:
 
 
 async def _new_kb(client: httpx.AsyncClient, headers: dict) -> str:
-    r = await client.post("/kb", headers=headers, json={"name": f"meta-{uuid.uuid4().hex[:6]}"})
+    r = await client.post("/kb", headers=headers, json={"name": f"meta-{uuid.uuid4().hex[:6]}", "language": "en"})
     assert r.status_code == 201, r.text
     return r.json()["id"]
 

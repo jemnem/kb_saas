@@ -54,21 +54,22 @@ class FakePool:
 
 async def test_create_kb_rejects_blank_and_overlong_name():
     with pytest.raises(BadRequestError):
-        await kb_service.create_kb(FakePool(), tenant_id="t", name="   ")
+        await kb_service.create_kb(FakePool(), tenant_id="t", name="   ", language="en")
     with pytest.raises(BadRequestError):
-        await kb_service.create_kb(FakePool(), tenant_id="t", name="x" * 101)
+        await kb_service.create_kb(FakePool(), tenant_id="t", name="x" * 101, language="en")
 
 
 async def test_create_kb_generates_workspace_server_side(monkeypatch):
     """workspace 必须由服务层生成（uuid hex），绝不来自调用方——安全铁律的回归锁。"""
     captured = {}
 
-    async def fake_repo(pool, *, tenant_id, name, workspace):
-        captured.update(tenant_id=tenant_id, name=name, workspace=workspace)
+    async def fake_repo(pool, *, tenant_id, name, language, workspace):
+        captured.update(tenant_id=tenant_id, name=name, language=language, workspace=workspace)
         return {"id": uuid.uuid4(), "name": name, "workspace": workspace}
 
     monkeypatch.setattr(kb_service.kb_repo, "create_kb", fake_repo)
-    kb = await kb_service.create_kb(FakePool(), tenant_id="t1", name="  测试库  ")
+    kb = await kb_service.create_kb(FakePool(), tenant_id="t1", name="  测试库  ", language="zh")
+    assert captured["language"] == "zh"  # 语言直传落库（MVP7）
     assert kb["name"] == "测试库"  # 名称被 strip
     assert len(captured["workspace"]) == 32 and all(c in "0123456789abcdef" for c in captured["workspace"])
 
@@ -81,7 +82,7 @@ async def test_create_kb_unique_violation_becomes_409(monkeypatch):
 
     monkeypatch.setattr(kb_service.kb_repo, "create_kb", fake_repo)
     with pytest.raises(ConflictError):
-        await kb_service.create_kb(FakePool(), tenant_id="t", name="重名库")
+        await kb_service.create_kb(FakePool(), tenant_id="t", name="重名库", language="en")
 
 
 # ---------- doc_service：校验 + 提取 + 兼容层 ----------
