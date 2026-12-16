@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { kbApi, type KB } from '../api/kb'
+import { kbApi, type KB, type KBLanguage } from '../api/kb'
 import { useUiStore } from '../stores/ui'
 import { friendlyMessage } from '../utils/errors'
 import { toast } from '../utils/toast'
@@ -14,10 +14,10 @@ const kbs = ref<KB[]>([])
 const loading = ref(true)
 const error = ref<string | null>(null)
 
-// 新建对话框
+// 新建对话框（language 无默认值：建库时强制显式选择，建后不可改——MVP7 D1/D2）
 const createOpen = ref(false)
 const creating = ref(false)
-const form = reactive({ name: '' })
+const form = reactive<{ name: string; language: '' | KBLanguage }>({ name: '', language: '' })
 const nameError = ref('')
 
 // 删除确认对话框
@@ -41,12 +41,14 @@ onMounted(load)
 
 function openCreate() {
   form.name = ''
+  form.language = ''
   nameError.value = ''
   createOpen.value = true
 }
 
 async function submitCreate() {
   const name = form.name.trim()
+  if (!form.language) return
   if (!name) {
     nameError.value = '请输入知识库名称'
     return
@@ -57,7 +59,7 @@ async function submitCreate() {
   }
   creating.value = true
   try {
-    const kb = await kbApi.create(name)
+    const kb = await kbApi.create(name, form.language)
     kbs.value.push(kb)
     createOpen.value = false
     toast(`知识库「${kb.name}」创建成功`)
@@ -146,7 +148,10 @@ function fmtTime(iso: string): string {
       <div class="kb-icon">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#0e6b43" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" /></svg>
       </div>
-      <div class="kb-name">{{ kb.name }}</div>
+      <div class="kb-name">
+        {{ kb.name }}
+        <span class="kb-lang" :class="kb.language">{{ kb.language === 'zh' ? '中文' : 'EN' }}</span>
+      </div>
       <div class="kb-desc">独立的解析引擎工作区与向量存储</div>
       <div class="kb-meta">
         <span>创建于 {{ fmtTime(kb.created_at) }}</span>
@@ -168,9 +173,24 @@ function fmtTime(iso: string): string {
       />
       <div class="err-msg">{{ nameError }}</div>
     </div>
+    <div class="field lang-field">
+      <label>抽取语言<span class="lang-hint">决定图谱实体与关系的输出语言，创建后不可修改</span></label>
+      <div class="lang-choice" role="radiogroup" aria-label="抽取语言">
+        <label class="lang-opt" :class="{ active: form.language === 'zh' }">
+          <input v-model="form.language" type="radio" name="kb-language" value="zh" />
+          <span class="lang-name">中文</span>
+          <span class="lang-sub">实体 / 关系 / 关键词按中文抽取</span>
+        </label>
+        <label class="lang-opt" :class="{ active: form.language === 'en' }">
+          <input v-model="form.language" type="radio" name="kb-language" value="en" />
+          <span class="lang-name">English</span>
+          <span class="lang-sub">Entities &amp; relations extracted in English</span>
+        </label>
+      </div>
+    </div>
     <template #foot>
       <button class="btn btn-plain" :disabled="creating" @click="createOpen = false">取消</button>
-      <button class="btn btn-primary" :disabled="creating" @click="submitCreate">
+      <button class="btn btn-primary" :disabled="creating || !form.language" @click="submitCreate">
         {{ creating ? '创建中…' : '创 建' }}
       </button>
     </template>

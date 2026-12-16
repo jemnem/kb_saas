@@ -211,3 +211,93 @@
   color: var(--danger);
   font-size: 12px;
 }
+
+/* MVP7：抽取语言选择（建库时必选，建后不可改） */
+.lang-field {
+  margin-top: 14px;
+}
+
+.lang-hint {
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--muted);
+  margin-left: 6px;
+}
+
+.lang-choice {
+  display: flex;
+  gap: 10px;
+}
+
+/* 覆写 .field label 的块级样式：选项卡片化 */
+.lang-opt {
+  margin-bottom: 0;
+  flex: 1;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+  transition:
+    border 0.15s,
+    background 0.15s,
+    box-shadow 0.15s;
+}
+
+.lang-opt:hover {
+  border-color: var(--brand);
+}
+
+.lang-opt.active {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  box-shadow: 0 0 0 2px rgba(14, 107, 67, 0.14);
+}
+
+.lang-opt input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.lang-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.lang-sub {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* 卡片语言徽标 */
+.kb-lang {
+  display: inline-block;
+  vertical-align: 2px;
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+.kb-lang.zh {
+  color: #0e6b43;
+  background: var(--brand-soft);
+}
+
+.kb-lang.en {
+  color: #1d4ed8;
+  background: rgba(29, 78, 216, 0.1);
+}
+
+@media (max-width: 640px) {
+  .lang-choice {
+    flex-direction: column;
+  }
+}
