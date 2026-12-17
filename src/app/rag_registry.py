@@ -8,6 +8,9 @@
 - 同一 workspace 并发 get 只允许创建一次：per-workspace 锁串行化
   "检查-创建-登记"，避免双实例写同一存储命名空间。
 - 模型调用只注入一个函数（llm_func），不给用途单配——埋点收敛是任务 ⑤ 的生命线。
+- MVP7.5 例外：角色通道经引擎原生 role_llm_configs 注入 unified_llm_for_role
+  包装（按 role 分流 per-channel client），其内部仍收敛 llm_client 统一核心，
+  不是旁路；未配置通道不进字典，引擎回落 base llm_func（行为与现状一致）。
 
 环境桥接：
 - LightRAG 的 PG 存储读 POSTGRES_HOST/PORT/USER/PASSWORD/DATABASE（注意不是
@@ -31,9 +34,11 @@ from urllib.parse import urlsplit
 
 import numpy as np
 from lightrag import LightRAG
+from lightrag.llm_roles import RoleLLMConfig
 from lightrag.utils import EmbeddingFunc, validate_workspace
 
 from app.config import BASE_DIR, settings
+from app.llm_client import unified_llm_for_role
 from app.logging import get_logger
 
 logger = get_logger(__name__)
@@ -57,6 +62,32 @@ async def _embed_as_2d_array(
     绑定方法会把持有 asyncio.Task 的注册表一起拖进 deepcopy（不可 pickle）。
     """
     return np.asarray(await embedding_func(texts), dtype=np.float32)
+
+
+def _build_role_llm_configs() -> dict[str, RoleLLMConfig] | None:
+    """按已配置通道组装引擎角色覆盖（MVP7.5 Stage 2，规划 3.4）。
+
+    只覆盖 settings.llm_channels 中出现的角色，未配置角色不进字典——引擎侧
+    `raw_func = cfg.func or base_llm_func` 回落 base llm_func（主配置），
+    零配置返回 None 与现状完全一致。RoleLLMConfig 的 max_async/timeout 传
+    None 是引擎原生语义：回落 llm_model_max_async / default_llm_timeout
+    （llm_roles.py RoleLLMConfig docstring），不报错。
+
+    func 必须引用模块级函数：引擎初始化 asdict 会 deepcopy partial（绑定
+    方法会把持有 asyncio.Task 的注册表拖进去——见 _embed_as_2d_array 注释）；
+    模块级函数被原子拷贝，拷出的 partial 行为不变。引擎对角色 func 的调用
+    约定是 prompt 位置传参 + hashing_kv 等 kwargs（_wrap_llm_role_func 绑定），
+    unified_llm_for_role(prompt, *, role, **kwargs) 完整承接。
+    """
+    configs = {
+        channel.role: RoleLLMConfig(
+            func=partial(unified_llm_for_role, role=channel.role),
+            max_async=channel.max_async,
+            timeout=channel.timeout,
+        )
+        for channel in settings.llm_channels
+    }
+    return configs or None
 
 
 def _apply_pg_env() -> None:
@@ -149,6 +180,8 @@ class RagRegistry:
                 doc_status_storage="PGDocStatusStorage",
                 llm_model_func=self._llm_func,
                 llm_model_name=settings.llm_model,
+                # MVP7.5：已配置角色走 per-channel 包装，未配置角色引擎回落 base
+                role_llm_configs=_build_role_llm_configs(),
                 addon_params=addon_params,
                 embedding_func=EmbeddingFunc(
                     embedding_dim=settings.embedding_dim,
