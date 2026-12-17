@@ -37,6 +37,23 @@ class ConfigError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class LLMChannelConfig:
+    """单路 LLM 角色通道配置（MVP7.5）：按角色覆盖主配置的 provider。
+
+    仅在 {ROLE}_LLM_BINDING 已设时构造——未配置角色不出现在
+    settings.llm_channels，调用方整体回落主配置（零配置零行为变化）。
+    """
+
+    role: str            # extract / keyword / query（vlm 本期不做，不读不接线）
+    binding: str
+    model: str
+    api_base: str
+    api_key: str
+    timeout: int | None      # None → 引擎默认（Stage 2 传给 RoleLLMConfig）
+    max_async: int | None    # None → 引擎默认（{ROLE}_MAX_ASYNC_LLM 语义一致）
+
+
+@dataclass(frozen=True)
 class Settings:
     app_env: str
     host: str
@@ -99,12 +116,67 @@ class Settings:
     # prod 必须配真实公网域名——Stage 7 公网 audit 的前置
     site_public_url: str = field(default="http://localhost:8000")
 
+    # LLM 角色通道（MVP7.5 Stage 1）：仅环境变量、启动期 fail-fast 校验，
+    # 改配置需重启。未配置角色不出现——回落主配置，行为与零配置现状一致
+    llm_channels: tuple[LLMChannelConfig, ...] = field(default=())
+
 
 def _get(key: str, default: str | None = None) -> str:
     value = os.getenv(key, default)
     if value is None:
         raise ConfigError(f"缺少必需环境变量: {key}（对照 .env.example 补齐后重试）")
     return value
+
+
+# 本期接线的角色通道（D2）：vlm 不做——连读取都跳过
+_LLM_CHANNEL_ROLES = ("extract", "keyword", "query")
+
+# 通道必填三项（D4）：binding 开关已设时缺任一项即启动失败
+_CHANNEL_REQUIRED = ("_LLM_MODEL", "_LLM_BINDING_HOST", "_LLM_BINDING_API_KEY")
+
+
+def _parse_optional_int(env_name: str, raw: str | None) -> int | None:
+    """通道可缺省整数（timeout/max_async）：缺省/空白 → None（用引擎默认语义）。"""
+    if raw is None or not raw.strip():
+        return None
+    try:
+        return int(raw.strip())
+    except ValueError:
+        raise ConfigError(f"环境变量 {env_name} 必须是整数，当前值: {raw!r}") from None
+
+
+def _load_llm_channels() -> tuple[LLMChannelConfig, ...]:
+    """按角色读通道 env（MVP7.5，命名沿用引擎官方 {ROLE}_LLM_*）。
+
+    binding 是通道开关：未设（含全空白）→ 该角色整体不构造配置，回落主配置；
+    已设 → model/host/key 三项必须显式配置，缺一 fail-fast——防"host 换了
+    key 还是旧 provider"类半配置事故（错误信息指名角色与缺失 env）。
+    """
+    channels: list[LLMChannelConfig] = []
+    for role in _LLM_CHANNEL_ROLES:
+        prefix = role.upper()
+        binding = os.getenv(f"{prefix}_LLM_BINDING")
+        if binding is None or not binding.strip():
+            continue
+        values = {f"{prefix}{suffix}": os.getenv(f"{prefix}{suffix}") for suffix in _CHANNEL_REQUIRED}
+        missing = [name for name, raw in values.items() if raw is None or not raw.strip()]
+        if missing:
+            raise ConfigError(
+                f"LLM 通道 {role} 配置不完整: 缺少 {', '.join(missing)}"
+                f"（{prefix}_LLM_BINDING 已设时 model/host/key 必须全部显式配置，"
+                "不允许半配置回落旧 provider；要么配齐，要么删掉 "
+                f"{prefix}_LLM_BINDING 整体回落主配置）"
+            )
+        channels.append(LLMChannelConfig(
+            role=role,
+            binding=binding.strip(),
+            model=values[f"{prefix}_LLM_MODEL"].strip(),
+            api_base=values[f"{prefix}_LLM_BINDING_HOST"].strip(),
+            api_key=values[f"{prefix}_LLM_BINDING_API_KEY"].strip(),
+            timeout=_parse_optional_int(f"{prefix}_LLM_TIMEOUT", os.getenv(f"{prefix}_LLM_TIMEOUT")),
+            max_async=_parse_optional_int(f"{prefix}_MAX_ASYNC_LLM", os.getenv(f"{prefix}_MAX_ASYNC_LLM")),
+        ))
+    return tuple(channels)
 
 
 def load_settings() -> Settings:
@@ -161,6 +233,7 @@ def load_settings() -> Settings:
         rate_limit_email_code_per_minute=int(_get("RATE_LIMIT_EMAIL_CODE_PER_MINUTE", "5")),
         email_code_debug_plaintext=_get("EMAIL_CODE_DEBUG_PLAINTEXT", "").lower() in ("1", "true", "yes"),
         site_public_url=_get("SITE_PUBLIC_URL", "http://localhost:8000"),
+        llm_channels=_load_llm_channels(),
     )
 
 
