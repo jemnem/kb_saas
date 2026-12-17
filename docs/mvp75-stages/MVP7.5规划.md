@@ -147,3 +147,53 @@ rag = LightRAG(..., role_llm_configs=role_llm_configs or None)
 - 通道 env 与引擎官方 env 同名（D3）：注意 kb-saas 是自行读取组装，不依赖引擎 config 层——两者名字相同但消费路径不同，文档里写清楚避免误以为设置了就自动生效；
 - embedding 红线：本期任何改动不得触碰 embedding 配置与 EmbeddingFunc 构造（换模型=全库重建）；
 - 服务验证用 Shell `run_in_background` 直接跑 uvicorn（沙箱内 dev.sh 会被回收），完整冒烟依赖用户侧真实 API key。
+
+## 七、实现记录
+
+> 2026-12-17 全部完成。分支 `feat/mvp7.5-channel-config`，三个 Stage 各一个 commit，未 push。
+
+### 7.1 各 Stage 实际改动
+
+| Stage | Commit | 实际改动 |
+|---|---|---|
+| Stage 1 配置层 | `58206a2` | `config.py`：`LLMChannelConfig`（frozen dataclass）+ `Settings.llm_channels`；`load_settings` 遍历 extract/keyword/query 读 `{ROLE}_LLM_*`，binding 为开关（未设/空白→通道整体不存在），已设则 model/host/key 缺一 fail-fast（错误一次列全缺失 env 并指名角色），timeout/max_async 可缺省（None→引擎默认）、非整数报错；**vlm 完全不读**（D2/D8 倾向项落定）。`llm_client.py`：非流式核心抽为 `_unified_llm_text`（闸门/重试/埋点唯一实现）；`unified_llm` 增加可选 `role` 埋点标签；`unified_llm_stream` 参数化 client/model/role；新增 `unified_llm_for_role`（未配置→转发 unified_llm，已配置→per-channel 客户端，按 (role, base, key, model) 缓存）。`.env.example` 补三通道注释模板。单测 15 条 |
+| Stage 2 引擎接线 | `a172aed` | `rag_registry.py`：`_build_role_llm_configs()` 按已配置通道组装 `{role: RoleLLMConfig(func=partial(unified_llm_for_role, role=...), max_async, timeout)}`，`LightRAG(role_llm_configs=...)` 注入；零配置返回 None。单测 5 条（组装语义）+ `tests/check_llm_channel_routing.py` 分流验证脚本（真实 API，check_ 前缀不被 pytest 收集） |
+| Stage 3 回归验收 | 本次 | pytest 全量 + 零配置回归断言（单测 + 真实服务启动）+ 中文抽取质量抽查 + 本实现记录 |
+
+### 7.2 引擎核实结论（Stage 2 核实）
+
+- **RoleLLMConfig None 语义**：未配置角色不进字典 → 引擎 `raw_func = cfg.func or base_llm_func` 回落 base `llm_model_func`（主配置），是回落不是互斥；`role_llm_configs=None` 与改造前行为完全一致。
+- **角色 func 参数面**：引擎调用约定为 prompt 位置传参 + `hashing_kv / history_messages / response_format / _priority / keyword_extraction / stream` 等全部走 kwargs（`_wrap_llm_role_func` 绑定）；`unified_llm_for_role(prompt, *, role, **kwargs)` 完整承接，未知 kwargs 进 `_PROVIDER_KEYS` 过滤。
+- **deepcopy 安全**：`func` 必须引用模块级函数——引擎初始化 asdict 会 deepcopy partial，模块级函数被原子拷贝、行为不变；绑定方法会把持有 asyncio.Task 的注册表拖进拷贝（同 `_embed_as_2d_array` 的既有教训）。
+
+### 7.3 验收标准 1-7 勾稽
+
+| # | 验收项 | 覆盖方式 | 结果 |
+|---|---|---|---|
+| 1 | 零配置启动行为与现状一致 | 单测 `test_zero_config_has_no_channels`（llm_channels==()）+ `test_zero_config_passes_no_role_configs`（role_llm_configs=None）；真实服务：.env 无任何 `{ROLE}_LLM_*` 键，uvicorn 直跑 /health 200，启动日志 9 行与应用启动→连接池→MCP→startup complete，无 role/通道新日志；wrapper 单测确认零配置转发 unified_llm | ✅ |
+| 2 | 半配置 fail-fast | 单测：缺 host 指名 env、三项全缺一次列全、必填空白按缺失报错、timeout/max_async 非整数报错（4 条） | ✅ |
+| 3 | extract 通道入库走通道 provider，query/keyword 不受影响 | 中文抽查：引擎日志 `extract LLM func: 4 new workers initialized`（角色队列生效）+ 完成日志 `role=extract model=doubao-seed-2.1-lite` + per-channel 客户端独立于主客户端实例；keyword/query 无通道键、无通道客户端（回落主配置）；入库 processed | ✅ |
+| 4 | keyword/query 通道问答分流 + 流式正常 | Stage 2 `check_llm_channel_routing.py`：query 通道流式走 per-channel client + role=query 完成日志，keyword 回落；Stage 3 抽查 query（未配通道）流式正常（hybrid 49 chunks 实时生成带引用） | ✅ |
+| 5 | 未配置通道（含 vlm）回落，实例无对应 role 覆盖 | 单测 `test_two_channels_leave_unconfigured_role_absent`（extract+query 同配时 keyword/vlm 不进字典）+ `test_vlm_never_read`（VLM env 全设齐也不产生通道）；抽查运行日志四角色（extract/keyword/query/vlm）队列均正常 shutdown——未覆盖角色走引擎默认注册 | ✅ |
+| 6 | 统一入口约束保持 | 代码审查：wrapper 非流式/流式均收敛 `_unified_llm_text`/`unified_llm_stream`（全局信号量 `_gate`、瞬时故障重试、埋点为同一实现），无旁路调用；per-channel client `max_retries=0` 归一（重试策略归统一入口管） | ✅ |
+| 7 | pytest 全量通过 | `tests/` 全量 149 passed（unit 50 + integration 99），34.23s | ✅ |
+
+### 7.4 与规划的偏差
+
+- **第二 provider 缺席的降级取舍**：当前 .env 只有主 LLM 一家（火山 Ark），Stage 2 smoke 与 Stage 3 抽查的通道均复用主配置同 host/key/模型名（doubao-seed-2.1-lite）。分流证明力来自 per-channel 客户端实例独立 + role 标签 + 通道 model 日志，非"不同 host 流量"；换第二 provider 时只改通道 env，无需改代码。
+- **`unified_llm_stream` 参数化**：规划 3.3 只提到 `unified_llm` 加 role 参数；实现时流式入口也参数化 client/model/role（通道流式分流必需），埋点结构与改造前一致，role 标签仅在角色通道调用时进日志上下文（`_with_role`，None 时结构不变）。
+- **`response_format` 疑问落定（执行注意遗留）**：引擎源码仅在 `entity_extraction_use_json=True` 时给 llm func 传 `response_format={"type":"json_object"}`（默认 False → 传 None），kb-saas 未开 JSON 抽取模式——该参数在当前链路上根本不出现，`_PROVIDER_KEYS` 丢弃与否无实际影响；抽查抽取 processed 且实体/关系质量正常，进一步佐证引擎对该参数无强依赖。维持现状不改。
+- **文档清理注意**：`adelete_by_doc_id` 默认 `delete_llm_cache=False` 不清 LLM 缓存——抽查临时 workspace 清理后 `lightrag_llm_cache` 残留 7 行，需手动 DELETE（见 7.6 运维提示）。
+
+### 7.5 中文抽取质量抽查（验收 3）
+
+- 场景：extract 通道 env 指向主配置同 host/key（降级取舍见 7.4），564 字中文文档《新能源汽车产业链概览》经 rag_registry 组装的真实 LightRAG 实例入库（workspace 临时隔离，addon_params language=简体中文，模拟真实 zh KB）；PG 5433 隧道在线。
+- 结果：doc status **processed**（1 chunk）；抽取 **40 实体节点 + 36 关系边**，无乱码、无碎片化。实体样例：`天齐锂业 [organization]`、`锂资源 [naturalobject]`、`磷酸铁锂 [artifact]`；关系样例：`赣锋锂业 -> 锂资源`、`恩捷股份 -> 隔膜`、`宁德时代 -> 特斯拉/蔚来/理想`（公司-客户关系抽取准确）。
+- 分流与回落：extract 走 per-channel 客户端（role=extract 埋点可见）；query 通道未配——hybrid 非流式回答结构清晰引用抽取实体，流式回答实时生成 49 chunks（94 字带引用标注）正常。旁路通道未劣化抽取与问答。
+- 清理：`adelete_by_doc_id` + `lightrag_llm_cache` 手动清理，全部 13 张 LIGHTRAG_* 表该 workspace 0 残留，临时 working_dir 已删除。
+
+### 7.6 运维提示
+
+- 通道 env 与引擎官方同名（D3），但 kb-saas **自行读取组装**：`config.py load_settings()` → `rag_registry._build_role_llm_configs()` → `LightRAG(role_llm_configs=...)`。设置即生效于新建 LightRAG 实例（实例懒创建，已有 workspace 实例空闲淘汰后重建时生效）；引擎官方 env 的消费路径（`lightrag_server.create_app`）kb-saas 不走，勿混淆。
+- embedding 未动（EMBEDDING_* 红线全程未触碰）；通道配置是进程级静态，**改配置需重启**。
+- 清理验证用临时 workspace 时，注意 `lightrag_llm_cache`（含 extract 抽取缓存与 query 缓存）不在 `adelete_by_doc_id` 默认清理范围。
